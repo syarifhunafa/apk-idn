@@ -13,7 +13,11 @@
     menuName: "Armada Bus",
     autoOpenMenu: true,
     autoServis80: true,
-    autoServisBodi10: true
+    autoServisBodi10: true,
+    botEnabled: true,
+    maxJalan: 0,
+    batasServis: 90,
+    batasBodi: 50
   };
 
   const BATAS_SERVIS_UMUM = 90;
@@ -46,7 +50,75 @@
   let lastDispatchedRouteKey = "";
   let lastDispatchAt = 0;
   let jumlahBerangkatSejakServis = 0;
+  let totalJalanSesiIni = 0;
   let jumlahPpUnit = new Map();
+
+  function isBotEnabled() {
+    return cfg.botEnabled !== false;
+  }
+
+  function getMaxJalan() {
+    const n = Number(cfg.maxJalan);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  }
+
+  function getBatasServis() {
+    const n = Number(cfg.batasServis);
+    if (!Number.isFinite(n)) return BATAS_SERVIS_UMUM;
+    return Math.min(100, Math.max(0, Math.floor(n)));
+  }
+
+  function getBatasBodi() {
+    const n = Number(cfg.batasBodi);
+    if (!Number.isFinite(n)) return BATAS_AVG_BODI;
+    return Math.min(100, Math.max(0, Math.floor(n)));
+  }
+
+  function tercapaiBatasJalan() {
+    const maxJ = getMaxJalan();
+    return maxJ > 0 && totalJalanSesiIni >= maxJ;
+  }
+
+  function sinkronkanTampilanKontrolTambahan() {
+    const btnToggle = document.getElementById("nil-bot-toggle");
+    const inpMax = document.getElementById("nil-max-jalan");
+    const inpSrv = document.getElementById("nil-batas-servis");
+    const inpBdy = document.getElementById("nil-batas-bodi");
+    const lblHitungan = document.getElementById("nil-hitung-jalan");
+    const lblSrv = document.getElementById("nil-lbl-servis");
+    const lblBdy = document.getElementById("nil-lbl-bodi");
+    const cbSiklus = document.getElementById("nil-servis-siklus");
+
+    const aktif = isBotEnabled();
+    const maxJ = getMaxJalan();
+    const srvVal = getBatasServis();
+    const bdyVal = getBatasBodi();
+
+    if (btnToggle) {
+      btnToggle.textContent = aktif ? "BOT ON" : "BOT OFF";
+      btnToggle.style.background = aktif ? "rgba(34,197,94,.24)" : "rgba(239,68,68,.25)";
+      btnToggle.style.borderColor = aktif ? "rgba(74,222,128,.65)" : "rgba(248,113,113,.65)";
+      btnToggle.style.color = aktif ? "#bbf7d0" : "#fecaca";
+    }
+
+    if (inpMax && document.activeElement !== inpMax) {
+      inpMax.value = String(maxJ);
+    }
+    if (inpSrv && document.activeElement !== inpSrv) {
+      inpSrv.value = String(srvVal);
+    }
+    if (inpBdy && document.activeElement !== inpBdy) {
+      inpBdy.value = String(bdyVal);
+    }
+    if (lblHitungan) {
+      lblHitungan.textContent = maxJ > 0 ? `${totalJalanSesiIni}/${maxJ}` : `${totalJalanSesiIni}/∞`;
+    }
+    if (lblSrv) lblSrv.textContent = `${srvVal}%`;
+    if (lblBdy) lblBdy.textContent = `${bdyVal}%`;
+    if (cbSiklus) {
+      cbSiklus.nextSibling && (cbSiklus.nextSibling.textContent = ` Siklus Servis <=${srvVal}% & Bodi <=${bdyVal}%`);
+    }
+  }
 
   function ambilJumlahPp(name) {
     return jumlahPpUnit.get(norm(name)) || 0;
@@ -908,7 +980,9 @@
         #nafa-imperial-luxury-bot b{color:#86efac;font-weight:700;text-align:right}
         #nafa-imperial-luxury-bot .opt{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:5px 0;padding:5px 7px;background:rgba(255,255,255,.035);border:1px solid rgba(134,239,172,.1);border-radius:9px}
         #nafa-imperial-luxury-bot .opt label{display:flex;align-items:center;gap:6px;cursor:pointer;font-size:10.5px;color:#e6f9ed}
-        #nafa-imperial-luxury-bot .opt input{margin:0;accent-color:#4ade80;cursor:pointer}
+        #nafa-imperial-luxury-bot .opt input[type="checkbox"]{margin:0;accent-color:#4ade80;cursor:pointer}
+        #nafa-imperial-luxury-bot .num-inp{width:54px;background:#103022;color:#ecfdf3;border:1px solid rgba(134,239,172,.28);border-radius:6px;font-size:10.5px;padding:2px 5px;text-align:right;outline:none}
+        #nafa-imperial-luxury-bot .num-inp:focus{border-color:#4ade80}
         #nafa-imperial-luxury-bot select{background:#103022;color:#ecfdf3;border:1px solid rgba(134,239,172,.25);border-radius:7px;font-size:10.5px;padding:3px 6px;cursor:pointer;outline:none}
         #nafa-imperial-luxury-bot select:focus{border-color:#4ade80}
         #nafa-imperial-luxury-bot button.act{background:linear-gradient(180deg,#194833 0%,#123525 100%);color:#bbf7d0;border:1px solid rgba(74,222,128,.34);border-radius:7px;font-size:10px;font-weight:700;padding:3px 8px;cursor:pointer;white-space:nowrap}
@@ -929,12 +1003,32 @@
         <i class="dot"></i>
         <span>Nafa Imperial Luxury</span>
         <span class="active" id="nil-mode">ACTIVE</span>
+        <button id="nil-bot-toggle" class="act" type="button">BOT ON</button>
         <button id="nil-min" class="min-btn" type="button">${diminimize ? "+" : "_"}</button>
       </div>
       <div id="nil-body" style="display:${diminimize ? "none" : "block"}">
         <div class="section-box">
           <div class="note">Grup armada (prioritas rute beda)</div>
           <div class="groups" id="nil-groups">Memindai armada...</div>
+        </div>
+
+        <div class="opt">
+          <span>Max jalan (0 = bebas):</span>
+          <div style="display:flex;align-items:center;gap:4px">
+            <input id="nil-max-jalan" class="num-inp" type="number" min="0" max="9999" step="1" />
+            <span id="nil-hitung-jalan" class="note">0/∞</span>
+            <button id="nil-reset-jalan" class="act" type="button">Reset</button>
+          </div>
+        </div>
+
+        <div class="opt">
+          <span>Batas servis (&le;%):</span>
+          <input id="nil-batas-servis" class="num-inp" type="number" min="0" max="100" step="1" />
+        </div>
+
+        <div class="opt">
+          <span>Batas avg bodi (&le;%):</span>
+          <input id="nil-batas-bodi" class="num-inp" type="number" min="0" max="100" step="1" />
         </div>
 
         <div class="opt">
@@ -982,7 +1076,7 @@
         </div>
 
         <div class="opt">
-          <label><input id="nil-servis-siklus" type="checkbox" checked /> Siklus Servis &lt;=${BATAS_SERVIS_UMUM}% &amp; Bodi &lt;=${BATAS_AVG_BODI}%</label>
+          <label><input id="nil-servis-siklus" type="checkbox" checked /> Siklus Servis &lt;=<span id="nil-lbl-servis">90%</span> &amp; Bodi &lt;=<span id="nil-lbl-bodi">50%</span></label>
           <div style="display:flex;gap:4px">
             <button id="nil-btn-monitor" class="act" type="button">Monitor Unit</button>
             <button id="nil-btn-servis" class="act" type="button">Cek Siklus</button>
@@ -1006,6 +1100,65 @@
       </div>
     `;
     (document.body || document.documentElement).appendChild(el);
+
+    $("#nil-bot-toggle")?.addEventListener("click", () => {
+      const nextState = !isBotEnabled();
+      saveConfigPartial({ botEnabled: nextState });
+      sinkronkanTampilanKontrolTambahan();
+      message(nextState ? "Bot diaktifkan (ON)" : "Bot dimatikan sementara (OFF)");
+      render(true);
+      if (nextState) jadwalScanCepat(450);
+    });
+
+    const inpMaxJalan = $("#nil-max-jalan");
+    if (inpMaxJalan) {
+      inpMaxJalan.value = String(getMaxJalan());
+      const simpanMax = () => {
+        const val = Math.max(0, Math.floor(Number(inpMaxJalan.value) || 0));
+        saveConfigPartial({ maxJalan: val });
+        sinkronkanTampilanKontrolTambahan();
+        message(val > 0 ? `Max jalan diatur ke ${val} kali` : "Max jalan diatur ke bebas (0)");
+        render(true);
+      };
+      inpMaxJalan.addEventListener("change", simpanMax);
+      inpMaxJalan.addEventListener("blur", simpanMax);
+    }
+
+    $("#nil-reset-jalan")?.addEventListener("click", () => {
+      totalJalanSesiIni = 0;
+      sinkronkanTampilanKontrolTambahan();
+      message("Hitungan jalan sesi direset ke 0");
+      render(true);
+      if (isBotEnabled()) jadwalScanCepat(500);
+    });
+
+    const inpBatasServis = $("#nil-batas-servis");
+    if (inpBatasServis) {
+      inpBatasServis.value = String(getBatasServis());
+      const simpanServis = () => {
+        const val = Math.min(100, Math.max(0, Math.floor(Number(inpBatasServis.value) || 0)));
+        saveConfigPartial({ batasServis: val });
+        sinkronkanTampilanKontrolTambahan();
+        message(`Batas servis diatur <=${val}%`);
+        render(true);
+      };
+      inpBatasServis.addEventListener("change", simpanServis);
+      inpBatasServis.addEventListener("blur", simpanServis);
+    }
+
+    const inpBatasBodi = $("#nil-batas-bodi");
+    if (inpBatasBodi) {
+      inpBatasBodi.value = String(getBatasBodi());
+      const simpanBodi = () => {
+        const val = Math.min(100, Math.max(0, Math.floor(Number(inpBatasBodi.value) || 0)));
+        saveConfigPartial({ batasBodi: val });
+        sinkronkanTampilanKontrolTambahan();
+        message(`Batas rata-rata bodi diatur <=${val}%`);
+        render(true);
+      };
+      inpBatasBodi.addEventListener("change", simpanBodi);
+      inpBatasBodi.addEventListener("blur", simpanBodi);
+    }
 
     const selUnitDelay = $("#nil-unit-delay");
     if (selUnitDelay) {
@@ -1069,6 +1222,7 @@
       prosesSiklusServisTerpadu(false);
     });
 
+    sinkronkanTampilanKontrolTambahan();
     renderGroups();
     render(true);
   }
@@ -1099,28 +1253,46 @@
 
   function render(force = false) {
     if (!$("#nafa-imperial-luxury-bot")) dashboard();
+    sinkronkanTampilanKontrolTambahan();
+
+    const aktif = isBotEnabled();
+    const modeEl = $("#nil-mode");
+    if (modeEl) {
+      modeEl.textContent = aktif ? "ACTIVE" : "OFF";
+      modeEl.style.color = aktif ? "#86efac" : "#fca5a5";
+      modeEl.style.background = aktif ? "rgba(34,197,94,.14)" : "rgba(239,68,68,.18)";
+      modeEl.style.borderColor = aktif ? "rgba(74,222,128,.32)" : "rgba(248,113,113,.45)";
+    }
 
     const pageText = pausedForLogin ? "LOGIN DIPERLUKAN" : "DIHINDARI";
     const refreshText = refreshBusy
       ? "MEMUAT..."
       : (cfg.gameRefreshMs > 0 ? fmt(nextRefresh - Date.now()) : "MATI");
     const waits = [...busStates.values()].filter((s) => s.phase === "standby" || s.phase === "retry");
-    const jalanText = waits.length
-      ? fmt(Math.min(...waits.map((s) => s.due - Date.now())))
-      : "Menunggu Standby";
+    const jalanText = !aktif
+      ? "Bot OFF"
+      : (tercapaiBatasJalan()
+          ? `Limit ${totalJalanSesiIni}/${getMaxJalan()}`
+          : (waits.length
+              ? fmt(Math.min(...waits.map((s) => s.due - Date.now())))
+              : "Menunggu Standby"));
     const activeNames = selectedBusNames();
     const targetText = activeNames.length
       ? `${activeNames.length} bus / ${selectedGroups.size} grup`
       : "Tidak ada";
     const statusText = pausedForLogin
       ? "Login diperlukan"
-      : (insidenBusy ? "Insiden & Mogok" : (servisBusy ? `Servis <=${BATAS_SERVIS_UMUM}% & Bodi <=${BATAS_AVG_BODI}%` : (busy ? "Memindai" : "Memantau")));
+      : (!aktif
+          ? "Bot OFF"
+          : (tercapaiBatasJalan()
+              ? "Target jalan tercapai"
+              : (insidenBusy ? "Insiden & Mogok" : (servisBusy ? `Servis <=${getBatasServis()}% & Bodi <=${getBatasBodi()}%` : (busy ? "Memindai" : "Memantau")))));
     const infoSesi = hitungInfoSesiArmada();
     const sesiText = `Sesi ${infoSesi.sesi} (${infoSesi.selesaiCount}/${infoSesi.totalCount})`;
     const lastText = lastError ? `${lastMessage} — ${lastError}` : lastMessage;
     const routesText = lastRouteSummary || "Rute sama: memantau...";
 
-    const snap = `${pageText}|${refreshText}|${jalanText}|${targetText}|${statusText}|${sesiText}|${lastText}|${routesText}|${lastUnitStatusList.length}`;
+    const snap = `${pageText}|${refreshText}|${jalanText}|${targetText}|${statusText}|${sesiText}|${lastText}|${routesText}|${lastUnitStatusList.length}|${totalJalanSesiIni}|${getMaxJalan()}|${getBatasServis()}|${getBatasBodi()}`;
     if (!force && snap === lastRenderSnapshot) {
       if (monitorTerbuka) renderMonitorUnit();
       return;
@@ -1185,7 +1357,7 @@
   }
 
   async function refreshGame() {
-    if (pausedForLogin || refreshBusy || cfg.gameRefreshMs <= 0) return;
+    if (!isBotEnabled() || pausedForLogin || refreshBusy || cfg.gameRefreshMs <= 0) return;
 
     const button = findRefreshButton();
     if (!button) {
@@ -1259,12 +1431,13 @@
   }
 
   function ekstrakPersenKondisi(teks) {
+    const batasServis = getBatasServis();
     const clean = (teks || "").replace(/\s+/g, " ");
     const matches = [...clean.matchAll(/(\d{1,3})\s*%/g)]
       .map((m) => Number(m[1]))
       .filter((v) => v >= 0 && v <= 100);
     if (!matches.length) return null;
-    if (matches.includes(100) && !matches.some((v) => v <= BATAS_SERVIS_UMUM)) return 100;
+    if (matches.includes(100) && !matches.some((v) => v <= batasServis)) return 100;
     return matches[0];
   }
 
@@ -1497,14 +1670,15 @@
   }
 
   function bodiDiBawah10Persen(rootScope = document) {
+    const batasBodi = getBatasBodi();
     const { persenBodi, persenInterior } = bacaPersenBodiDanInterior(rootScope);
     const nilaiTerbaca = [persenBodi, persenInterior].filter((v) => v !== null);
     const avgBodi = nilaiTerbaca.length
       ? nilaiTerbaca.reduce((acc, v) => acc + v, 0) / nilaiTerbaca.length
       : null;
 
-    const layakServisBodi = avgBodi !== null && avgBodi <= BATAS_AVG_BODI;
-    const semuaAngkaCukupAman = avgBodi !== null && avgBodi > BATAS_AVG_BODI;
+    const layakServisBodi = avgBodi !== null && avgBodi <= batasBodi;
+    const semuaAngkaCukupAman = avgBodi !== null && avgBodi > batasBodi;
 
     return {
       persenBodi,
@@ -1766,6 +1940,7 @@
   }
 
   async function evaluasiDanEksekusiBodiDiTempat(name = "", cekAngkaAwal = null) {
+    const batasBodi = getBatasBodi();
     if (!cfg.autoServisBodi10) return { diservis: false, infoText: "servis bodi mati", detailTertutup: false };
     await sleep(600);
     visibleCache = null;
@@ -1799,7 +1974,7 @@
     const infoAvg = cekAngka.avgBodi !== null ? `avg ${Math.round(cekAngka.avgBodi)}%` : "avg ?";
 
     if (cekAngka.semuaAngkaCukupAman || (cekAngka.avgBodi !== null && !cekAngka.layakServisBodi)) {
-      return { diservis: false, infoText: `bodi aman (${infoAvg} > ${BATAS_AVG_BODI}%)`, detailTertutup: false };
+      return { diservis: false, infoText: `bodi aman (${infoAvg} > ${batasBodi}%)`, detailTertutup: false };
     }
 
     if (!btnBodi) {
@@ -1810,8 +1985,8 @@
     picuKlikElemen(btnBodi);
     message(
       name
-        ? `Bodi ${infoAvg} <=${BATAS_AVG_BODI}% (${cekAngka.persenBodi ?? "?"}% / ${cekAngka.persenInterior ?? "?"}%): kerjakan ${judulKartu} ${name}`
-        : `Bodi ${infoAvg} <=${BATAS_AVG_BODI}%: kerjakan ${judulKartu}`
+        ? `Bodi ${infoAvg} <=${batasBodi}% (${cekAngka.persenBodi ?? "?"}% / ${cekAngka.persenInterior ?? "?"}%): kerjakan ${judulKartu} ${name}`
+        : `Bodi ${infoAvg} <=${batasBodi}%: kerjakan ${judulKartu}`
     );
     await sleep(800);
     await selesaikanServisLangsungDiTempat(judulKartu);
@@ -2581,6 +2756,7 @@
   }
 
   async function tanganiNotifInsidenDanMogok() {
+    if (!isBotEnabled()) return false;
     lepaskanLockJikaKadaluarsa();
     if (insidenBusy) return false;
     const notif = cariMenuInsidenDanMogokDenganNotif();
@@ -2720,7 +2896,13 @@
   }
 
   async function prosesSiklusServisTerpadu(senyap = true, cachedCandidates = null) {
+    if (!isBotEnabled()) {
+      if (!senyap) message("Bot sedang OFF; aktifkan BOT ON dulu");
+      return false;
+    }
     if (servisBusy) return false;
+    const batasServis = getBatasServis();
+    const batasBodi = getBatasBodi();
     const aktifServisUmum = Boolean(cfg.autoServis80);
     const aktifServisBodi = Boolean(cfg.autoServisBodi10);
     if (!aktifServisUmum && !aktifServisBodi) return false;
@@ -2738,7 +2920,7 @@
       }
 
       const pool = cachedCandidates || ambilKandidatLabelUnit();
-const targetsTerurut = [...targets].sort((a, b) => {
+      const targetsTerurut = [...targets].sort((a, b) => {
         const tglA = lastDispatchByRoute.get(`__unit__:${norm(a)}`) || 0;
         const tglB = lastDispatchByRoute.get(`__unit__:${norm(b)}`) || 0;
 
@@ -2750,7 +2932,8 @@ const targetsTerurut = [...targets].sort((a, b) => {
 
         return tglA - tglB;
       });
-     for (const name of targetsTerurut) {
+      for (const name of targetsTerurut) {
+        if (!isBotEnabled()) return false;
         if (sedangCooldownCekUlangTanpaServis(name)) continue;
 
         const cooldownKey = norm(name);
@@ -2761,7 +2944,7 @@ const targetsTerurut = [...targets].sort((a, b) => {
         const bolehLanjutan = punyaHakServisLanjutan(name);
         const perluCekUmum =
           aktifServisUmum &&
-          ((info.persen !== null && info.persen <= BATAS_SERVIS_UMUM) || bolehLanjutan);
+          ((info.persen !== null && info.persen <= batasServis) || bolehLanjutan);
 
         const bodiSudahDiketahuiAman =
           Boolean(cachedBodi && cachedBodi.avgBodi !== null && !cachedBodi.layakServisBodi);
@@ -2770,7 +2953,7 @@ const targetsTerurut = [...targets].sort((a, b) => {
           !perluCekUmum &&
           aktifServisBodi &&
           !bodiSudahDiketahuiAman &&
-          (info.persen === null || info.persen <= BATAS_SERVIS_UMUM);
+          (info.persen === null || info.persen <= batasServis);
 
         if (!perluCekUmum && !perluCekBodiSaja) {
           bersihkanHakServisLanjutan(name);
@@ -2880,7 +3063,7 @@ const targetsTerurut = [...targets].sort((a, b) => {
                 await scrollKeAreaServisHasilScan();
                 visibleCache = null;
                 const cekBodiPascaScan = bodiDiBawah10Persen(document);
-const btnBodiLanjutan = cekBodiPascaScan.layakServisBodi ? cariTombolServisBodi() : null;
+                const btnBodiLanjutan = cekBodiPascaScan.layakServisBodi ? cariTombolServisBodi() : null;
                 if (btnBodiLanjutan) {
                   const namaBodi = (btnBodiLanjutan.innerText || "Servis Bodi")
                     .replace(/\s+/g, " ")
@@ -2896,7 +3079,7 @@ const btnBodiLanjutan = cekBodiPascaScan.layakServisBodi ? cariTombolServisBodi(
                 }
               }
             } else {
-              message(`${name}: bodi avg ${Math.round(cekBodiSebelumScan.avgBodi)}% > ${BATAS_AVG_BODI}% (aman)`);
+              message(`${name}: bodi avg ${Math.round(cekBodiSebelumScan.avgBodi)}% > ${batasBodi}% (aman)`);
             }
           }
         } finally {
@@ -2921,7 +3104,7 @@ const btnBodiLanjutan = cekBodiPascaScan.layakServisBodi ? cariTombolServisBodi(
       }
 
       if (!senyap) {
-        message(`Tidak ada unit <=${BATAS_SERVIS_UMUM}% atau bodi avg <=${BATAS_AVG_BODI}% yang perlu diservis`);
+        message(`Tidak ada unit <=${batasServis}% atau bodi avg <=${batasBodi}% yang perlu diservis`);
       }
       return false;
     } finally {
@@ -2953,6 +3136,11 @@ const btnBodiLanjutan = cekBodiPascaScan.layakServisBodi ? cariTombolServisBodi(
         pausedForLogin = true;
         nyangkutCount = 0;
         message("Halaman login terdeteksi", "Login diperlukan; gunakan autofill browser");
+        return;
+      }
+
+      if (!isBotEnabled()) {
+        message("Bot dimatikan sementara (OFF) — klik BOT ON untuk lanjut");
         return;
       }
 
@@ -2990,6 +3178,10 @@ const btnBodiLanjutan = cekBodiPascaScan.layakServisBodi ? cariTombolServisBodi(
         return;
       }
 
+      const batasServis = getBatasServis();
+      const batasBodi = getBatasBodi();
+      const maxJ = getMaxJalan();
+      const sudahLimit = tercapaiBatasJalan();
       const jedaRuteSama = Number(cfg.perUnitDelayMs) || DEFAULTS.perUnitDelayMs;
       const jedaBedaRute = Number(cfg.diffRouteDelayMs) || DEFAULTS.diffRouteDelayMs;
 
@@ -3039,15 +3231,15 @@ const btnBodiLanjutan = cekBodiPascaScan.layakServisBodi ? cariTombolServisBodi(
 
         if (
           t.persen !== null &&
-          t.persen <= BATAS_SERVIS_UMUM &&
+          t.persen <= batasServis &&
           !sedangCooldownCekUlangTanpaServis(name)
         ) {
-          alasanTertahan = `${name}: kondisi ${t.persen}% — ditahan, tunggu giliran servis`;
+          alasanTertahan = `${name}: kondisi ${t.persen}% (<= ${batasServis}%) — ditahan, tunggu giliran servis`;
           snapshotUnit.push({
             name,
             kategori: "KETAHAN",
             badge: `KETAHAN • ${ambilJumlahPp(name)} PP`,
-            alasan: `Kondisi ${t.persen}% (nunggu giliran cek servis)`
+            alasan: `Kondisi ${t.persen}% <= ${batasServis}% (nunggu giliran cek servis)`
           });
           continue;
         }
@@ -3179,25 +3371,33 @@ const btnBodiLanjutan = cekBodiPascaScan.layakServisBodi ? cariTombolServisBodi(
 
         snapshotUnit.push({
           name,
-          kategori: "SIAP",
-          badge: `SIAP • ${ambilJumlahPp(name)} PP`,
-          alasan: `[${ruteUnit}] • ${infoGiliran}`
+          kategori: sudahLimit ? "KETAHAN" : "SIAP",
+          badge: `${sudahLimit ? "LIMIT" : "SIAP"} • ${ambilJumlahPp(name)} PP`,
+          alasan: sudahLimit
+            ? `[${ruteUnit}] • Limit jalan ${totalJalanSesiIni}/${maxJ} tercapai`
+            : `[${ruteUnit}] • ${infoGiliran}`
         });
       }
 
       lastUnitStatusList = snapshotUnit;
 
       if (
-     (cfg.autoServis80 || cfg.autoServisBodi10) &&
-     jumlahBerangkatSejakServis >= KUOTA_BERANGKAT_SEBELUM_SERVIS
-   ) {
-     jumlahBerangkatSejakServis = 0;
-     for (let i = 0; i < JUMLAH_UNIT_SERVIS_PER_JATAH; i++) {
-       const adaSiklusJatah = await prosesSiklusServisTerpadu(true, cachedCandidates);
-       if (!adaSiklusJatah) break;
-     }
-     return;
-   }
+        (cfg.autoServis80 || cfg.autoServisBodi10) &&
+        jumlahBerangkatSejakServis >= KUOTA_BERANGKAT_SEBELUM_SERVIS
+      ) {
+        jumlahBerangkatSejakServis = 0;
+        for (let i = 0; i < JUMLAH_UNIT_SERVIS_PER_JATAH; i++) {
+          const adaSiklusJatah = await prosesSiklusServisTerpadu(true, cachedCandidates);
+          if (!adaSiklusJatah) break;
+        }
+        return;
+      }
+
+      if (sudahLimit) {
+        perbaruiRingkasanRute(petaInfoRute);
+        message(`Target max jalan (${totalJalanSesiIni}/${maxJ}) tercapai — klik Reset atau ubah Max Jalan`);
+        return;
+      }
 
       if (kandidatSiapJalan.length) {
         kandidatSiapJalan.sort((a, b) => {
@@ -3222,6 +3422,7 @@ const btnBodiLanjutan = cekBodiPascaScan.layakServisBodi ? cariTombolServisBodi(
         const nowDispatch = Date.now();
 
         lastDispatchAt = nowDispatch;
+        totalJalanSesiIni++;
         jumlahBerangkatSejakServis++;
         jumlahPpUnit.set(terpilih.unitNorm, ambilJumlahPp(terpilih.name) + 1);
         lastDispatchByRoute.set(`__unit__:${terpilih.unitNorm}`, nowDispatch);
@@ -3235,8 +3436,9 @@ const btnBodiLanjutan = cekBodiPascaScan.layakServisBodi ? cariTombolServisBodi(
           standbySince: nowDispatch
         });
         const infoRuteLog = terpilih.ruteUnit ? `[${terpilih.ruteUnit.toLowerCase()}]` : "[RUTE KOSONG]";
+        const infoLimit = maxJ > 0 ? ` [${totalJalanSesiIni}/${maxJ}]` : ` [${totalJalanSesiIni}x]`;
         message(
-          `Perintah Jalan dikirim: ${terpilih.name} ${infoRuteLog} (jeda beda rute ${Math.round(jedaBedaRute / 1000)}d)`
+          `Perintah Jalan dikirim: ${terpilih.name} ${infoRuteLog}${infoLimit} (jeda beda rute ${Math.round(jedaBedaRute / 1000)}d)`
         );
         perbaruiRingkasanRute(petaInfoRute);
         await sleep(Math.min(jedaBedaRute, 1500));
@@ -3277,6 +3479,8 @@ const btnBodiLanjutan = cekBodiPascaScan.layakServisBodi ? cariTombolServisBodi(
     if (loginDetected()) {
       pausedForLogin = true;
       message("Halaman login terdeteksi", "Silakan login dengan autofill browser");
+    } else if (!isBotEnabled()) {
+      message("Bot dimatikan sementara (OFF) — klik BOT ON untuk lanjut");
     } else {
       message("Otomasi aktif");
     }
@@ -3284,7 +3488,7 @@ const btnBodiLanjutan = cekBodiPascaScan.layakServisBodi ? cariTombolServisBodi(
     timers.push(setInterval(scan, cfg.checkIntervalMs));
     timers.push(
       setInterval(() => {
-        if (!pausedForLogin && cfg.gameRefreshMs > 0 && Date.now() >= nextRefresh) {
+        if (isBotEnabled() && !pausedForLogin && cfg.gameRefreshMs > 0 && Date.now() >= nextRefresh) {
           refreshGame();
         }
       }, 4000)
