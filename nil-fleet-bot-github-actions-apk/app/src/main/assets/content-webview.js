@@ -14,6 +14,8 @@
     autoOpenMenu: true,
     autoServis80: true,
     autoServisBodi10: true,
+    jatahJalan: 7,
+    jatahServis: 2,
     botEnabled: true,
     maxJalan: 0,
     batasServis: 90,
@@ -62,6 +64,16 @@
     return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
   }
 
+  function getJatahJalan() {
+    const n = Number(cfg.jatahJalan);
+    return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 7;
+  }
+
+  function getJatahServis() {
+    const n = Number(cfg.jatahServis);
+    return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 2;
+  }
+
   function getBatasServis() {
     const n = Number(cfg.batasServis);
     if (!Number.isFinite(n)) return BATAS_SERVIS_UMUM;
@@ -82,6 +94,8 @@
   function sinkronkanTampilanKontrolTambahan() {
     const btnToggle = document.getElementById("nil-bot-toggle");
     const inpMax = document.getElementById("nil-max-jalan");
+    const inpJatahJalan = document.getElementById("nil-jatah-jalan");
+    const inpJatahServis = document.getElementById("nil-jatah-servis");
     const inpSrv = document.getElementById("nil-batas-servis");
     const inpBdy = document.getElementById("nil-batas-bodi");
     const lblHitungan = document.getElementById("nil-hitung-jalan");
@@ -91,6 +105,8 @@
 
     const aktif = isBotEnabled();
     const maxJ = getMaxJalan();
+    const jjVal = getJatahJalan();
+    const jsVal = getJatahServis();
     const srvVal = getBatasServis();
     const bdyVal = getBatasBodi();
 
@@ -104,6 +120,12 @@
     if (inpMax && document.activeElement !== inpMax) {
       inpMax.value = String(maxJ);
     }
+    if (inpJatahJalan && document.activeElement !== inpJatahJalan) {
+      inpJatahJalan.value = String(jjVal);
+    }
+    if (inpJatahServis && document.activeElement !== inpJatahServis) {
+      inpJatahServis.value = String(jsVal);
+    }
     if (inpSrv && document.activeElement !== inpSrv) {
       inpSrv.value = String(srvVal);
     }
@@ -115,8 +137,8 @@
     }
     if (lblSrv) lblSrv.textContent = `${srvVal}%`;
     if (lblBdy) lblBdy.textContent = `${bdyVal}%`;
-    if (cbSiklus) {
-      cbSiklus.nextSibling && (cbSiklus.nextSibling.textContent = ` Siklus Servis <=${srvVal}% & Bodi <=${bdyVal}%`);
+    if (cbSiklus && cbSiklus.nextSibling) {
+      cbSiklus.nextSibling.textContent = ` Siklus Servis <=${srvVal}% & Bodi <=${bdyVal}%`;
     }
   }
 
@@ -981,7 +1003,7 @@
         #nafa-imperial-luxury-bot .opt{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:5px 0;padding:5px 7px;background:rgba(255,255,255,.035);border:1px solid rgba(134,239,172,.1);border-radius:9px}
         #nafa-imperial-luxury-bot .opt label{display:flex;align-items:center;gap:6px;cursor:pointer;font-size:10.5px;color:#e6f9ed}
         #nafa-imperial-luxury-bot .opt input[type="checkbox"]{margin:0;accent-color:#4ade80;cursor:pointer}
-        #nafa-imperial-luxury-bot .num-inp{width:54px;background:#103022;color:#ecfdf3;border:1px solid rgba(134,239,172,.28);border-radius:6px;font-size:10.5px;padding:2px 5px;text-align:right;outline:none}
+        #nafa-imperial-luxury-bot .num-inp{width:48px;background:#103022;color:#ecfdf3;border:1px solid rgba(134,239,172,.28);border-radius:6px;font-size:10.5px;padding:2px 5px;text-align:right;outline:none}
         #nafa-imperial-luxury-bot .num-inp:focus{border-color:#4ade80}
         #nafa-imperial-luxury-bot select{background:#103022;color:#ecfdf3;border:1px solid rgba(134,239,172,.25);border-radius:7px;font-size:10.5px;padding:3px 6px;cursor:pointer;outline:none}
         #nafa-imperial-luxury-bot select:focus{border-color:#4ade80}
@@ -1018,6 +1040,16 @@
             <input id="nil-max-jalan" class="num-inp" type="number" min="0" max="9999" step="1" />
             <span id="nil-hitung-jalan" class="note">0/∞</span>
             <button id="nil-reset-jalan" class="act" type="button">Reset</button>
+          </div>
+        </div>
+
+        <div class="opt">
+          <span>Jatah jalan / servis:</span>
+          <div style="display:flex;align-items:center;gap:4px">
+            <input id="nil-jatah-jalan" class="num-inp" type="number" min="1" max="999" step="1" />
+            <span class="note">jalan &rarr;</span>
+            <input id="nil-jatah-servis" class="num-inp" type="number" min="1" max="50" step="1" />
+            <span class="note">servis</span>
           </div>
         </div>
 
@@ -1131,6 +1163,33 @@
       render(true);
       if (isBotEnabled()) jadwalScanCepat(500);
     });
+
+    const inpJatahJalan = $("#nil-jatah-jalan");
+    const inpJatahServis = $("#nil-jatah-servis");
+    if (inpJatahJalan) {
+      inpJatahJalan.value = String(getJatahJalan());
+      const simpanJJ = () => {
+        const val = Math.max(1, Math.floor(Number(inpJatahJalan.value) || 7));
+        saveConfigPartial({ jatahJalan: val });
+        inpJatahJalan.value = String(val);
+        message(`Jatah jalan diatur tiap ${val}x jalan`);
+        render(true);
+      };
+      inpJatahJalan.addEventListener("change", simpanJJ);
+      inpJatahJalan.addEventListener("blur", simpanJJ);
+    }
+    if (inpJatahServis) {
+      inpJatahServis.value = String(getJatahServis());
+      const simpanJS = () => {
+        const val = Math.max(1, Math.floor(Number(inpJatahServis.value) || 2));
+        saveConfigPartial({ jatahServis: val });
+        inpJatahServis.value = String(val);
+        message(`Jatah servis diatur ${val} unit`);
+        render(true);
+      };
+      inpJatahServis.addEventListener("change", simpanJS);
+      inpJatahServis.addEventListener("blur", simpanJS);
+    }
 
     const inpBatasServis = $("#nil-batas-servis");
     if (inpBatasServis) {
@@ -1292,7 +1351,7 @@
     const lastText = lastError ? `${lastMessage} — ${lastError}` : lastMessage;
     const routesText = lastRouteSummary || "Rute sama: memantau...";
 
-    const snap = `${pageText}|${refreshText}|${jalanText}|${targetText}|${statusText}|${sesiText}|${lastText}|${routesText}|${lastUnitStatusList.length}|${totalJalanSesiIni}|${getMaxJalan()}|${getBatasServis()}|${getBatasBodi()}`;
+    const snap = `${pageText}|${refreshText}|${jalanText}|${targetText}|${statusText}|${sesiText}|${lastText}|${routesText}|${lastUnitStatusList.length}|${totalJalanSesiIni}|${getMaxJalan()}|${getJatahJalan()}|${getJatahServis()}|${getBatasServis()}|${getBatasBodi()}`;
     if (!force && snap === lastRenderSnapshot) {
       if (monitorTerbuka) renderMonitorUnit();
       return;
@@ -3179,7 +3238,6 @@
       }
 
       const batasServis = getBatasServis();
-      const batasBodi = getBatasBodi();
       const maxJ = getMaxJalan();
       const sudahLimit = tercapaiBatasJalan();
       const jedaRuteSama = Number(cfg.perUnitDelayMs) || DEFAULTS.perUnitDelayMs;
@@ -3383,10 +3441,11 @@
 
       if (
         (cfg.autoServis80 || cfg.autoServisBodi10) &&
-        jumlahBerangkatSejakServis >= KUOTA_BERANGKAT_SEBELUM_SERVIS
+        jumlahBerangkatSejakServis >= getJatahJalan()
       ) {
         jumlahBerangkatSejakServis = 0;
-        for (let i = 0; i < JUMLAH_UNIT_SERVIS_PER_JATAH; i++) {
+        const jatahUnit = getJatahServis();
+        for (let i = 0; i < jatahUnit; i++) {
           const adaSiklusJatah = await prosesSiklusServisTerpadu(true, cachedCandidates);
           if (!adaSiklusJatah) break;
         }
