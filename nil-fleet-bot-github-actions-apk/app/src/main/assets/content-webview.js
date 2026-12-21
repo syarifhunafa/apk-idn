@@ -4,34 +4,37 @@
   window.__NAFA_IMPERIAL_LUXURY_BOT__ = true;
 
   const DEFAULTS = {
-    gameRefreshMs: 600000,
+    gameRefreshMs: 0,
     standbyDelayMs: 1500,
     retryDelayMs: 15000,
-    perUnitDelayMs: 120000,
-    diffRouteDelayMs: 60000,
+    perUnitDelayMs: 60000,
+    diffRouteDelayMs: 2000,
     checkIntervalMs: 8000,
     menuName: "Armada Bus",
     autoOpenMenu: true,
     autoServis80: true,
     autoServisBodi10: true,
-    jatahJalan: 7,
-    jatahServis: 2,
-    botEnabled: true,
-    maxJalan: 0,
-    batasServis: 90,
-    batasBodi: 50,
-    keepAliveMs: 25000
+    batasServisUmum: 90,
+    batasAvgBodi: 50,
+    kuotaBerangkatSebelumServis: 16,
+    jumlahUnitServisPerJatah: 2,
+    cekBodiTiapNBerangkat: 4,
+    cekUmumTiapNBerangkat: 3,
+    berangkatPerScan: 4,
+    autoJatah: true,
+    autoBatasRute: true,
+    statTurunRute: {},
+    statTurunRuteBackup: {},
+    versiCfg: 0
   };
-
-  const BATAS_SERVIS_UMUM = 90;
-  const BATAS_AVG_BODI = 50;
   const JEDA_SETELAH_KLIK_DETAIL_MS = 1600;
   const JEDA_SETELAH_TUTUP_DETAIL_MS = 850;
   const TTL_PRIORITAS_JALAN_MS = 2 * 60 * 1000;
-  const TTL_CACHE_BODI_AMAN_MS = 10 * 60 * 1000;
+  const TTL_CACHE_BODI_AMAN_MS = 6 * 60 * 60 * 1000; // batas pengaman saja; yang utama: cek tiap N berangkat
   const TTL_CACHE_RUTE_LENGKAP_MS = 5 * 60 * 1000;
 
   let cfg = { ...DEFAULTS };
+  let cfgSudahDimuat = false;
   let busy = false;
   let servisBusy = false;
   let refreshBusy = false;
@@ -53,116 +56,24 @@
   let lastDispatchedRouteKey = "";
   let lastDispatchAt = 0;
   let jumlahBerangkatSejakServis = 0;
-  let totalJalanSesiIni = 0;
+  // Catatan waktu keberangkatan, untuk mengukur laju berangkat bot (unit per menit).
+  const waktuBerangkatLog = [];
+  const waktuMulaiBot = Date.now();
+  function lajuBerangkatPerMenit() {
+    const now = Date.now();
+    while (waktuBerangkatLog.length && now - waktuBerangkatLog[0] > 10 * 60000) waktuBerangkatLog.shift();
+    const menit = Math.max(1, Math.min(10, (now - waktuMulaiBot) / 60000));
+    return waktuBerangkatLog.length / menit;
+  }
+  // Jatah otomatis: nilai yang sedang dipakai + rata-rata halus antrean agar tidak naik-turun.
+  // Belajar penurunan kondisi per rute (disimpan di storage supaya tidak hilang saat reload).
+  let catatBerangkatUnit = new Map();
+  let simpanStatTimer = null;
+  let statVersi = 0;
+  const memoTurun = new Map();
+  let memoTurunVersi = -1;
+  let jatahAuto = { jalan: null, servis: null, antreanEma: null, siapEma: null, kandidat: "", kandidatSejak: 0, terakhirGanti: 0 };
   let jumlahPpUnit = new Map();
-
-  let keepAliveCount = 0;
-  let lastKeepAliveAt = 0;
-  let lastKeepAliveLabel = "Belum";
-  let keepAliveBusy = false;
-
-  function isBotEnabled() {
-    return cfg.botEnabled !== false;
-  }
-
-  function getMaxJalan() {
-    const n = Number(cfg.maxJalan);
-    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
-  }
-
-  function getJatahJalan() {
-    const n = Number(cfg.jatahJalan);
-    return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 7;
-  }
-
-  function getJatahServis() {
-    const n = Number(cfg.jatahServis);
-    return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 2;
-  }
-
-  function getBatasServis() {
-    const n = Number(cfg.batasServis);
-    if (!Number.isFinite(n)) return BATAS_SERVIS_UMUM;
-    return Math.min(100, Math.max(0, Math.floor(n)));
-  }
-
-  function getBatasBodi() {
-    const n = Number(cfg.batasBodi);
-    if (!Number.isFinite(n)) return BATAS_AVG_BODI;
-    return Math.min(100, Math.max(0, Math.floor(n)));
-  }
-
-  function getKeepAliveInterval() {
-    const n = Number(cfg.keepAliveMs);
-    return Number.isFinite(n) && n >= 5000 ? Math.floor(n) : 25000;
-  }
-
-  function tercapaiBatasJalan() {
-    const maxJ = getMaxJalan();
-    return maxJ > 0 && totalJalanSesiIni >= maxJ;
-  }
-
-  function sinkronkanTampilanKontrolTambahan() {
-    const btnToggle = document.getElementById("nil-bot-toggle");
-    const inpMax = document.getElementById("nil-max-jalan");
-    const inpJatahJalan = document.getElementById("nil-jatah-jalan");
-    const inpJatahServis = document.getElementById("nil-jatah-servis");
-    const inpSrv = document.getElementById("nil-batas-servis");
-    const inpBdy = document.getElementById("nil-batas-bodi");
-    const lblHitungan = document.getElementById("nil-hitung-jalan");
-    const lblSrv = document.getElementById("nil-lbl-servis");
-    const lblBdy = document.getElementById("nil-lbl-bodi");
-    const cbSiklus = document.getElementById("nil-servis-siklus");
-    const kaEl = document.getElementById("nil-keepalive");
-
-    const aktif = isBotEnabled();
-    const maxJ = getMaxJalan();
-    const jjVal = getJatahJalan();
-    const jsVal = getJatahServis();
-    const srvVal = getBatasServis();
-    const bdyVal = getBatasBodi();
-
-    if (btnToggle) {
-      btnToggle.textContent = aktif ? "BOT ON" : "BOT OFF";
-      btnToggle.style.background = aktif ? "rgba(34,197,94,.24)" : "rgba(239,68,68,.25)";
-      btnToggle.style.borderColor = aktif ? "rgba(74,222,128,.65)" : "rgba(248,113,113,.65)";
-      btnToggle.style.color = aktif ? "#bbf7d0" : "#fecaca";
-    }
-
-    if (inpMax && document.activeElement !== inpMax) {
-      inpMax.value = String(maxJ);
-    }
-    if (inpJatahJalan && document.activeElement !== inpJatahJalan) {
-      inpJatahJalan.value = String(jjVal);
-    }
-    if (inpJatahServis && document.activeElement !== inpJatahServis) {
-      inpJatahServis.value = String(jsVal);
-    }
-    if (inpSrv && document.activeElement !== inpSrv) {
-      inpSrv.value = String(srvVal);
-    }
-    if (inpBdy && document.activeElement !== inpBdy) {
-      inpBdy.value = String(bdyVal);
-    }
-    if (lblHitungan) {
-      lblHitungan.textContent = maxJ > 0 ? `${totalJalanSesiIni}/${maxJ}` : `${totalJalanSesiIni}/∞`;
-    }
-    if (lblSrv) lblSrv.textContent = `${srvVal}%`;
-    if (lblBdy) lblBdy.textContent = `${bdyVal}%`;
-    if (cbSiklus && cbSiklus.nextSibling) {
-      cbSiklus.nextSibling.textContent = ` Siklus Servis <=${srvVal}% & Bodi <=${bdyVal}%`;
-    }
-    if (kaEl) {
-      const kaText = formatKeepAliveStatus();
-      if (kaEl.textContent !== kaText) kaEl.textContent = kaText;
-    }
-  }
-
-  function formatKeepAliveStatus() {
-    if (!lastKeepAliveAt) return `#${keepAliveCount} (${lastKeepAliveLabel})`;
-    const detikLalu = Math.max(0, Math.floor((Date.now() - lastKeepAliveAt) / 1000));
-    return `#${keepAliveCount} (${lastKeepAliveLabel}) • ${detikLalu}s lalu`;
-  }
 
   function ambilJumlahPp(name) {
     return jumlahPpUnit.get(norm(name)) || 0;
@@ -183,20 +94,340 @@
       totalCount: aktifNames.length
     };
   }
+  function getKuotaBerangkatSebelumServis() {
+    if (cfg.autoJatah && jatahAuto.jalan) return jatahAuto.jalan;
+    const v = Number(cfg.kuotaBerangkatSebelumServis);
+    return Number.isFinite(v) && v >= 1 ? Math.floor(v) : DEFAULTS.kuotaBerangkatSebelumServis;
+  }
+  // ---- Batas servis per rute otomatis ----
+  // Bot mencatat berapa persen kondisi unit turun tiap sekali PP di tiap rute. Rute yang turunnya
+  // kecil boleh dilepas lebih longgar; rute yang turunnya paling besar tetap memakai batas dasar.
+  // Dengan begitu kondisi terendah di jalan kurang lebih sama untuk semua rute.
+  function ruteKeyUnit(name) {
+    const u = norm(name);
+    const raw = mapRuteLengkapUnit.get(u)?.rute || lastRouteByUnit.get(u) || "";
+    return normalisasiKunciRute(raw);
+  }
 
+  // Simpan hanya kalau memang ada perubahan di memori, dan selalu tulis salinan cadangan.
+  // Dengan begitu halaman yang baru dimuat (memori masih kosong) tidak bisa menimpa data lama.
+  // Lapisan cadangan ke-2: localStorage milik situs game. Tidak ikut hilang kalau ekstensi
+  // dihapus/dipasang ulang atau dimuat dari folder lain (ID ekstensi berubah).
+  const LS_KEY_STAT = "nafaStatTurunRuteCadangan";
+  function bacaCadanganLokal() {
+    try {
+      const o = JSON.parse(window.localStorage.getItem(LS_KEY_STAT) || "null");
+      return o && typeof o === "object" && !Array.isArray(o) ? o : null;
+    } catch (_) {
+      return null;
+    }
+  }
+  function tulisCadanganLokal(stat) {
+    try {
+      if (stat) window.localStorage.setItem(LS_KEY_STAT, JSON.stringify(stat));
+    } catch (_) {}
+  }
+
+  let statPerluSimpan = false;
+  function simpanStatTurunSekarang() {
+    if (!statPerluSimpan) return;
+    statPerluSimpan = false;
+    tulisCadanganLokal(cfg.statTurunRute);
+    saveConfigPartial({ statTurunRute: cfg.statTurunRute, statTurunRuteBackup: cfg.statTurunRute });
+  }
+
+  function jadwalSimpanStatTurun() {
+    statPerluSimpan = true;
+    if (simpanStatTimer) return;
+    simpanStatTimer = setTimeout(() => {
+      simpanStatTimer = null;
+      simpanStatTurunSekarang();
+    }, 30000);
+  }
+
+  function catatTurunKondisi(name, t) {
+    const u = norm(name);
+    const rec = catatBerangkatUnit.get(u);
+    if (!rec) return;
+    if (t.statusText === "berjalan") {
+      rec.terlihatJalan = true;
+      return;
+    }
+    if (t.statusText !== "standby") return;
+    // Hitung kalau unit terlihat berjalan lalu standby, atau (jika baris "berjalan" tidak
+    // pernah terbaca) kalau sudah lewat 8 menit sejak berangkat dan kondisinya memang turun.
+    const lamaMs = Date.now() - (rec.at || 0);
+    if (!rec.terlihatJalan) {
+      if (lamaMs < 8 * 60 * 1000) return;
+      if (typeof rec.persen === "number" && typeof t.persen === "number" && rec.persen === t.persen) return;
+    }
+    catatBerangkatUnit.delete(u);
+    if (typeof rec.persen !== "number" || typeof t.persen !== "number" || !rec.rute) return;
+    const turun = rec.persen - t.persen;
+    if (turun < 0 || turun > 40) return;
+    log("catat turun", name, rec.rute, rec.persen, "->", t.persen);
+    const stat = cfg.statTurunRute || {};
+    const arr = (stat[rec.rute] || []).concat(turun).slice(-40);
+    cfg.statTurunRute = { ...stat, [rec.rute]: arr };
+    statVersi++;
+    jadwalSimpanStatTurun();
+  }
+
+  function turunRute(rute) {
+    if (memoTurunVersi !== statVersi) {
+      memoTurun.clear();
+      memoTurunVersi = statVersi;
+    }
+    if (memoTurun.has(rute)) return memoTurun.get(rute);
+    const arr = cfg.statTurunRute?.[rute];
+    let hasil = null;
+    if (arr && arr.length >= 8) {
+      const sorted = [...arr].sort((a, b) => a - b);
+      hasil = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.8))];
+    }
+    memoTurun.set(rute, hasil);
+    return hasil;
+  }
+
+  function turunMaksRute() {
+    if (memoTurunVersi !== statVersi) {
+      memoTurun.clear();
+      memoTurunVersi = statVersi;
+    }
+    if (memoTurun.has("__maks__")) return memoTurun.get("__maks__");
+    let m = 0;
+    for (const r of Object.keys(cfg.statTurunRute || {})) {
+      const d = turunRute(r);
+      if (d !== null && d > m) m = d;
+    }
+    memoTurun.set("__maks__", m);
+    return m;
+  }
+
+  function getBatasServisRute(rute) {
+    const manual = getBatasServisUmum();
+    if (!cfg.autoBatasRute || !rute) return manual;
+    const d = turunRute(rute);
+    if (d === null) return manual; // data belum cukup (min. 8 PP): pakai batas dasar
+    const relaks = Math.max(0, turunMaksRute() - d - 1);
+    return Math.max(60, manual - 8, manual - relaks);
+  }
+
+  function getBatasServisUnit(name) {
+    return getBatasServisRute(ruteKeyUnit(name));
+  }
+
+  function ringkasBatasRute() {
+    const stat = cfg.statTurunRute || {};
+    const manual = getBatasServisUmum();
+    const baris = [];
+    let siap = 0;
+    let kumpul = 0;
+    let minBatas = manual;
+    for (const r of Object.keys(stat)) {
+      const d = turunRute(r);
+      const n = stat[r].length;
+      if (d === null) {
+        kumpul++;
+        baris.push({ r, d: null, b: manual, n });
+        continue;
+      }
+      const b = getBatasServisRute(r);
+      siap++;
+      if (b < minBatas) minBatas = b;
+      baris.push({ r, d, b, n });
+    }
+    baris.sort((x, y) => x.b - y.b || x.r.localeCompare(y.r));
+    const head = cfg.autoBatasRute
+      ? `Belajar: ${siap} rute siap • ${kumpul} mengumpulkan data • batas terendah ${minBatas}`
+      : `Mati: semua rute pakai batas ${manual}`;
+    const detail = baris.length
+      ? baris
+          .map((x) =>
+            x.d === null
+              ? `${x.r.toUpperCase()}: mengumpulkan ${x.n}/8`
+              : `${x.r.toUpperCase()}: turun ±${x.d}% → batas ${x.b} (${x.n}x)`
+          )
+          .join("\n")
+      : "Belum ada data penurunan. Bot mencatat tiap unit yang pulang.";
+    return { head, detail, baris };
+  }
+
+  // Hapus data penurunan HANYA untuk satu rute (dari memori dan storage).
+  function hapusDataRute(rute) {
+    if (!rute || !cfg.statTurunRute || !(rute in cfg.statTurunRute)) return;
+    const stat = { ...cfg.statTurunRute };
+    delete stat[rute];
+    cfg.statTurunRute = stat;
+    statVersi++;
+    // Buang PP yang sedang berjalan di rute ini supaya tidak langsung mencatat sampel lama lagi.
+    for (const [u, rec] of [...catatBerangkatUnit.entries()]) {
+      if (rec && rec.rute === rute) catatBerangkatUnit.delete(u);
+    }
+    statPerluSimpan = true;
+    simpanStatTurunSekarang();
+    resetKeputusanServis();
+    message(`Data rute ${rute.toUpperCase()} dihapus`);
+    render(true);
+  }
+
+  function renderDaftarTurunRute(el, info) {
+    if (!el) return;
+    if (el.dataset.snap === info.detail) return;
+    el.dataset.snap = info.detail;
+    el.textContent = "";
+    if (!info.baris.length) {
+      el.textContent = info.detail;
+      return;
+    }
+    for (const x of info.baris) {
+      const row = document.createElement("div");
+      row.className = "rrow";
+      const teks = document.createElement("span");
+      teks.textContent =
+        x.d === null
+          ? `${x.r.toUpperCase()}: mengumpulkan ${x.n}/8`
+          : `${x.r.toUpperCase()}: turun ±${x.d}% → batas ${x.b} (${x.n}x)`;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "rdel";
+      btn.textContent = "×";
+      btn.title = `Hapus data rute ${x.r.toUpperCase()}`;
+      btn.addEventListener("click", () => {
+        if (window.confirm(`Hapus data penurunan rute ${x.r.toUpperCase()}? Rute lain tidak terpengaruh.`)) {
+          hapusDataRute(x.r);
+        }
+      });
+      row.append(teks, btn);
+      el.appendChild(row);
+    }
+  }
+
+  // ---- Jatah jalan : servis otomatis ----
+  // Antrean servis = unit yang ditahan menunggu servis/scan. Siap = unit yang bisa langsung berangkat.
+  function hitungRingkasanAntrean() {
+    let siap = 0;
+    let antreanServis = 0;
+    for (const u of lastUnitStatusList) {
+      if (u.kategori === "SIAP") siap++;
+      else if (u.kategori === "KETAHAN" && /^(KETAHAN|PENDING SCAN|DITAHAN)/.test(u.badge || "")) antreanServis++;
+    }
+    return { siap, antreanServis };
+  }
+
+  function pilihJatahDariAntrean(antrean, siap, total) {
+    const rA = antrean / total;
+    const rS = siap / total;
+    const k = rA <= 0.12 ? 0 : rA <= 0.23 ? 1 : rA <= 0.385 ? 2 : 3;
+    const sIdx = rS < 0.15 ? 0 : rS <= 0.385 ? 1 : 2;
+    const tabel = [
+      [[16, 2], [16, 2], [20, 2]],
+      [[12, 3], [12, 3], [16, 3]],
+      [[8, 4], [8, 4], [12, 4]],
+      [[6, 5], [6, 5], [8, 5]]
+    ];
+    const [jalan, servis] = tabel[k][sIdx];
+    return { jalan, servis };
+  }
+
+  function resetJatahOtomatis() {
+    jatahAuto = { jalan: null, servis: null, antreanEma: null, siapEma: null, kandidat: "", kandidatSejak: 0, terakhirGanti: 0 };
+  }
+
+  function perbaruiJatahOtomatis() {
+    if (!cfg.autoJatah) return;
+    const total = Math.max(1, selectedBusNames().length);
+    const { siap, antreanServis } = hitungRingkasanAntrean();
+    const a = 0.15;
+    jatahAuto.siapEma = jatahAuto.siapEma === null ? siap : jatahAuto.siapEma * (1 - a) + siap * a;
+    jatahAuto.antreanEma = jatahAuto.antreanEma === null ? antreanServis : jatahAuto.antreanEma * (1 - a) + antreanServis * a;
+
+    // Awal: pakai angka manual dulu sampai ada pembacaan yang stabil.
+    if (!jatahAuto.jalan) {
+      jatahAuto.jalan = Math.max(1, Math.floor(Number(cfg.kuotaBerangkatSebelumServis)) || DEFAULTS.kuotaBerangkatSebelumServis);
+      jatahAuto.servis = Math.max(1, Math.floor(Number(cfg.jumlahUnitServisPerJatah)) || DEFAULTS.jumlahUnitServisPerJatah);
+      jatahAuto.terakhirGanti = Date.now();
+    }
+
+    const t = pilihJatahDariAntrean(jatahAuto.antreanEma, jatahAuto.siapEma, total);
+    const key = `${t.jalan}:${t.servis}`;
+    if (key === `${jatahAuto.jalan}:${jatahAuto.servis}`) {
+      jatahAuto.kandidat = "";
+      return;
+    }
+    const now = Date.now();
+    if (jatahAuto.kandidat !== key) {
+      jatahAuto.kandidat = key;
+      jatahAuto.kandidatSejak = now;
+      return;
+    }
+    // Ganti hanya kalau target sama bertahan 90 detik, dan minimal 90 detik sejak pergantian terakhir.
+    if (now - jatahAuto.kandidatSejak >= 90000 && now - jatahAuto.terakhirGanti >= 90000) {
+      jatahAuto.jalan = t.jalan;
+      jatahAuto.servis = t.servis;
+      jatahAuto.terakhirGanti = now;
+      jatahAuto.kandidat = "";
+      message(`Jatah otomatis ${t.jalan} : ${t.servis} (antrean servis ${Math.round(jatahAuto.antreanEma)}, siap ${Math.round(jatahAuto.siapEma)})`);
+    }
+  }
+
+  function getCekBodiTiapN() {
+    const v = Number(cfg.cekBodiTiapNBerangkat);
+    return Number.isFinite(v) && v >= 1 ? Math.floor(v) : DEFAULTS.cekBodiTiapNBerangkat;
+  }
+  // N untuk servis umum: setelah unit di-scan (hasil baik) atau baru diservis umum,
+  // detailnya tidak dibuka lagi selama kurang dari N PP. Terpisah dari N bodi.
+  function getCekUmumTiapN() {
+    const v = Number(cfg.cekUmumTiapNBerangkat);
+    return Number.isFinite(v) && v >= 1 ? Math.floor(v) : DEFAULTS.cekUmumTiapNBerangkat;
+  }
+  function getJumlahUnitServisPerJatah() {
+    if (cfg.autoJatah && jatahAuto.servis) return jatahAuto.servis;
+    const v = Number(cfg.jumlahUnitServisPerJatah);
+    return Number.isFinite(v) && v >= 1 ? Math.floor(v) : DEFAULTS.jumlahUnitServisPerJatah;
+  }
+function getBatasServisUmum() {
+  const v = Number(cfg.batasServisUmum);
+  return Number.isFinite(v)
+    ? Math.max(0, Math.min(100, v))
+    : DEFAULTS.batasServisUmum;
+}
+
+function getBatasAvgBodi() {
+  const v = Number(cfg.batasAvgBodi);
+  return Number.isFinite(v)
+    ? Math.max(0, Math.min(100, v))
+    : DEFAULTS.batasAvgBodi;
+}
   let prioritasJalanUnit = new Map();
   let mapRuteLengkapUnit = new Map();
   let mapProsesServisUnit = {};
   let mapProsesServisBodiUnit = {};
   let mapHasilScanBodiUnit = {};
   let mapServisLanjutanUnit = {};
+  const mapGagalTombolUmum = new Map();
   let mapTahanJalanSetelahServis = {};
+// Menyimpan unit yang scan-nya belum berhasil.
+const mapPendingScanUnit = new Map();
+const JEDA_ULANG_SCAN_PENDING_MS = 15000;
   let mapSudahDicekTanpaServis = {};
+  // Kondisi (%) terakhir yang terbaca per unit, dipakai untuk lantai pengaman lewati-cek.
+  const mapPersenTerakhir = new Map();
+  const LANTAI_LEWATI_CEK_POIN = 10; // lewati cek hanya selama kondisi > batas servis - 10
+  // Sejak kapan unit ditahan menunggu giliran servis (untuk mencegah unit lama kelaparan antre).
+  const mapTahanSejak = new Map();
+  const TAHAN_BONUS_MENIT_PER_POIN = 4; // tiap 4 menit menunggu = dianggap 1 poin lebih rendah
+  const TAHAN_BONUS_MAKS = 10;          // bonus maksimal 10 poin, unit kritis tetap didahulukan
+  function bonusTahan(name) {
+    const sejak = mapTahanSejak.get(norm(name));
+    if (!sejak) return 0;
+    return Math.min(TAHAN_BONUS_MAKS, (Date.now() - sejak) / 60000 / TAHAN_BONUS_MENIT_PER_POIN);
+  }
   const cooldownServisUnitMs = 2 * 60 * 1000;
   const cooldownTidakAdaServisMs = 2 * 60 * 1000;
   const cooldownServisBodiMs = 60 * 1000;
   const cooldownJalanSetelahServisMs = 10 * 1000;
-  const cooldownCekUlangTanpaServisMs = 15 * 60 * 1000;
+  const cooldownCekUlangTanpaServisMs = 3 * 60 * 60 * 1000;
   const ttlServisLanjutanMs = 2 * 60 * 1000;
   const verifikasiServisMs = 15 * 1000;
 
@@ -222,117 +453,7 @@
       .toLowerCase();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const $ = (s) => document.querySelector(s);
-
-  function kirimSinyalPresenceRingan() {
-    try {
-      const w = window.innerWidth || 1024;
-      const h = window.innerHeight || 768;
-      const x = Math.max(20, Math.min(w - 20, Math.floor(w * 0.5)));
-      const y = Math.max(20, Math.min(h - 20, Math.floor(h * 0.5)));
-      try {
-        window.dispatchEvent(new Event("focus"));
-      } catch (_) {}
-      try {
-        document.dispatchEvent(new Event("visibilitychange"));
-      } catch (_) {}
-      try {
-        window.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
-      } catch (_) {}
-    } catch (_) {}
-  }
-
-  async function fetchKeepAliveWithTimeout(url, options = {}, timeoutMs = 8000) {
-    const controller = new AbortController();
-    const timerId = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      return await fetch(url, {
-        ...options,
-        signal: controller.signal
-      });
-    } finally {
-      clearTimeout(timerId);
-    }
-  }
-
-  async function kirimPingSinkronisasiRingan() {
-    const baseUrl = window.location.origin;
-    const targets = [
-      { path: "/api/server-status", method: "GET" },
-      { path: "/api/sync-all", method: "GET" },
-      { path: "/server-status", method: "GET" },
-      { path: "/sync-all", method: "GET" }
-    ];
-
-    const seenUrls = new Set();
-    let okCount = 0;
-    let attemptedCount = 0;
-    const okPaths = [];
-
-    for (const item of targets) {
-      let fullUrl = "";
-      try {
-        fullUrl = new URL(item.path, baseUrl).toString();
-      } catch (_) {
-        continue;
-      }
-      if (seenUrls.has(fullUrl)) continue;
-      seenUrls.add(fullUrl);
-      attemptedCount++;
-
-      try {
-        const res = await fetchKeepAliveWithTimeout(
-          fullUrl,
-          {
-            method: item.method,
-            credentials: "include",
-            cache: "no-store",
-            headers: {
-              Accept: "application/json, text/plain, */*"
-            }
-          },
-          8000
-        );
-        if (res && (res.ok || res.status === 204)) {
-          okCount++;
-          okPaths.push(item.path.replace(/^\/api\//, ""));
-        }
-      } catch (_) {}
-    }
-
-    if (okCount > 0) {
-      return `${okCount}/${attemptedCount} OK (${okPaths.slice(0, 2).join("+")})`;
-    }
-    return "";
-  }
-
-  async function jalankanKeepAlive(alasan = "interval") {
-    if (keepAliveBusy || pausedForLogin) return;
-    keepAliveBusy = true;
-    try {
-      keepAliveCount++;
-      lastKeepAliveAt = Date.now();
-      kirimSinyalPresenceRingan();
-
-      let label = `pulse:${alasan}`;
-      const pingInfo = await kirimPingSinkronisasiRingan();
-      if (pingInfo) {
-        label = pingInfo;
-      } else if (alasan === "resume" || alasan === "visibility") {
-        const btnRef = findRefreshButton();
-        if (btnRef && isBotEnabled() && !refreshBusy && !busy && !servisBusy && !sedangProsesScanUlangDanBodi) {
-          picuKlikElemen(btnRef, { skipScroll: true, singleDispatch: true });
-          label = `sync-icon:${alasan}`;
-        }
-      }
-
-      lastKeepAliveLabel = label;
-      poolCache = null;
-      visibleCache = null;
-      render(false);
-    } finally {
-      keepAliveBusy = false;
-    }
-  }
+  const log = (...x) => console.log("[NAFA IMPERIAL LUXURY]", ...x);
 
   function renderMonitorUnit() {
     let modal = document.getElementById("nil-unit-monitor");
@@ -361,6 +482,29 @@
     const siap = lastUnitStatusList.filter((u) => u.kategori === "SIAP").length;
     const ketahan = lastUnitStatusList.filter((u) => u.kategori === "KETAHAN").length;
     const aktif = lastUnitStatusList.filter((u) => u.kategori === "AKTIF").length;
+
+    // Unit terpilih yang belum pernah berangkat (0 PP) + alasan terakhir dari snapshot.
+    const belumJalan = selectedBusNames()
+      .filter((n) => ambilJumlahPp(n) === 0)
+      .map((n) => {
+        const s = lastUnitStatusList.find((u) => norm(u.name) === norm(n));
+        return `${n}: ${s ? s.badge.replace(/ • \d+ PP$/, "") : "TIDAK ADA DI SCAN"}`;
+      });
+    const belumJalanHtml = belumJalan.length
+      ? `<div style="margin-bottom:8px;padding:5px 7px;border-radius:8px;background:rgba(248,113,113,.1);color:#fca5a5;font-size:10px;overflow-wrap:anywhere"><b>Belum pernah jalan (${belumJalan.length}):</b> ${belumJalan.slice(0, 40).join(" • ")}${belumJalan.length > 40 ? " • ..." : ""}</div>`
+      : "";
+
+    // Rincian jumlah unit per status (badge), supaya kelihatan kenapa banyak unit standby.
+    const hitungBadge = {};
+    for (const u of lastUnitStatusList) {
+      const label = String(u.badge || "?").split(" • ")[0].trim() || "?";
+      hitungBadge[label] = (hitungBadge[label] || 0) + 1;
+    }
+    const rincianHtml = Object.entries(hitungBadge)
+      .sort((a, b) => b[1] - a[1])
+      .map(([k, v]) => `<span style="display:inline-block;margin:0 8px 2px 0"><b>${k}</b> ${v}</span>`)
+      .join("");
+    const rincianBlok = `<div style="margin-bottom:8px;padding:5px 7px;border-radius:8px;background:rgba(56,189,248,.1);color:#bae6fd;font-size:10px;overflow-wrap:anywhere"><b>Laju berangkat:</b> ${lajuBerangkatPerMenit().toFixed(1)} unit/menit (rata-rata 10 menit terakhir)<br>${rincianHtml ? `<b>Rincian status (${lastUnitStatusList.length} unit):</b><br>${rincianHtml}` : ""}</div>`;
 
     const rowsHtml = lastUnitStatusList.length
       ? lastUnitStatusList
@@ -399,6 +543,8 @@
         <span style="flex:1;text-align:center;padding:4px;border-radius:7px;background:rgba(56,189,248,.14);color:#7dd3fc">JALAN/SERVIS: ${aktif}</span>
         <span style="flex:1;text-align:center;padding:4px;border-radius:7px;background:rgba(167,243,208,.12);color:#a7f3d0">SESI ${hitungInfoSesiArmada().sesi}: ${hitungInfoSesiArmada().selesaiCount}/${hitungInfoSesiArmada().totalCount}</span>
       </div>
+      ${rincianBlok}
+      ${belumJalanHtml}
       <div>${rowsHtml}</div>
     `;
 
@@ -417,8 +563,20 @@
       avgBodi: cekAngka.avgBodi,
       layakServisBodi: Boolean(cekAngka.layakServisBodi),
       semuaAngkaCukupAman: Boolean(cekAngka.semuaAngkaCukupAman),
+      ppSaatScan: ambilJumlahPp(name),
       updatedAt: Date.now()
     };
+  }
+
+  // Setelah servis bodi selesai, bodi dianggap 100%: lewati cek bodi sampai N berangkat berikutnya.
+  function simpanCacheBodiSetelahServis(name) {
+    simpanCacheScanBodi(name, {
+      persenBodi: 100,
+      persenInterior: 100,
+      avgBodi: 100,
+      layakServisBodi: false,
+      semuaAngkaCukupAman: true
+    });
   }
 
   function ambilCacheScanBodi(name) {
@@ -489,15 +647,40 @@
 
   function tandaiSudahDicekTanpaServis(name) {
     if (!name) return;
-    mapSudahDicekTanpaServis[norm(name)] = Date.now() + cooldownCekUlangTanpaServisMs;
+    mapSudahDicekTanpaServis[norm(name)] = {
+      exp: Date.now() + cooldownCekUlangTanpaServisMs,
+      pp: ambilJumlahPp(name)
+    };
   }
 
+  function bodiPerluDicek(name) {
+    if (!cfg.autoServisBodi10) return false;
+    const c = ambilCacheScanBodi(name);
+    const aman = Boolean(
+      c &&
+      c.avgBodi !== null &&
+      c.avgBodi > getBatasAvgBodi() &&
+      ambilJumlahPp(name) - (c.ppSaatScan || 0) < getCekBodiTiapN()
+    );
+    return !aman;
+  }
+
+  // Unit yang sudah di-scan dan dinyatakan "belum perlu servis" tidak ditahan / di-scan ulang
+  // selama kurang dari N PP sejak scan atau servis umum itu (N = "Cek servis umum tiap N berangkat", terpisah dari bodi),
+  // kecuali kondisinya sudah jatuh jauh di bawah batas servis (lantai pengaman).
   function sedangCooldownCekUlangTanpaServis(name) {
     if (!name) return false;
     const key = norm(name);
-    const exp = mapSudahDicekTanpaServis[key] || 0;
-    if (Date.now() < exp) return true;
-    if (exp) delete mapSudahDicekTanpaServis[key];
+    const e = mapSudahDicekTanpaServis[key];
+    if (!e) return false;
+    const persen = mapPersenTerakhir.get(key);
+    const lantai = Math.max(60, getBatasServisUnit(name) - LANTAI_LEWATI_CEK_POIN);
+    const masihAman =
+      Date.now() < e.exp &&
+      ambilJumlahPp(name) - e.pp < getCekUmumTiapN() &&
+      (typeof persen !== "number" || persen > lantai);
+    if (masihAman) return true;
+    delete mapSudahDicekTanpaServis[key];
     return false;
   }
 
@@ -851,7 +1034,39 @@
     if (!name) return;
     mapTahanJalanSetelahServis[norm(name)] = Date.now() + durasiMs;
   }
+function tandaiPendingScan(
+  name,
+  alasan = "Scan belum siap",
+  tahap = "awal"
+) {
+  if (!name) return;
 
+  const key = norm(name);
+  const lama = mapPendingScanUnit.get(key);
+
+  mapPendingScanUnit.set(key, {
+    name,
+    alasan,
+    tahap,
+    nextRetryAt: Date.now() + JEDA_ULANG_SCAN_PENDING_MS,
+    percobaan: (lama?.percobaan || 0) + 1
+  });
+
+  // Tahan tanpa batas sampai scan berhasil.
+  mapTahanJalanSetelahServis[key] = Number.MAX_SAFE_INTEGER;
+}
+
+function pendingScan(name) {
+  return name ? mapPendingScanUnit.get(norm(name)) || null : null;
+}
+
+function bersihkanPendingScan(name) {
+  if (!name) return;
+
+  const key = norm(name);
+  mapPendingScanUnit.delete(key);
+  delete mapTahanJalanSetelahServis[key];
+}
   function sedangDitahanJalan(name) {
     if (!name) return false;
     const key = norm(name);
@@ -1007,83 +1222,119 @@
     visibleCache = null;
   }
 
-  const LOCAL_STORAGE_CFG_KEY = "__NIL_BOT_CFG_V1__";
-
-  function bacaLocalStorageCfg() {
+  // Penyimpanan ganda: chrome.storage (kalau tersedia) + salinan di localStorage situs.
+  // Kalau chrome.storage tidak ada (mis. izin "storage" tidak terdaftar), semua pengaturan dan
+  // statistik tetap tersimpan lewat localStorage.
+  const LS_CFG_KEY = "nafaCfgLokal";
+  function adaChromeStorage() {
+    return typeof chrome !== "undefined" && Boolean(chrome.storage && chrome.storage.local);
+  }
+  function lsBacaCfg() {
     try {
-      const raw = window.localStorage?.getItem(LOCAL_STORAGE_CFG_KEY);
-      if (!raw) return {};
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === "object" ? parsed : {};
+      const o = JSON.parse(window.localStorage.getItem(LS_CFG_KEY) || "null");
+      return o && typeof o === "object" && !Array.isArray(o) ? o : {};
     } catch (_) {
       return {};
     }
   }
-
-  function tulisLocalStorageCfg(patch) {
+  function lsTulisCfg(patch) {
     try {
-      const current = bacaLocalStorageCfg();
-      const next = { ...current, ...patch };
-      window.localStorage?.setItem(LOCAL_STORAGE_CFG_KEY, JSON.stringify(next));
+      window.localStorage.setItem(LS_CFG_KEY, JSON.stringify({ ...lsBacaCfg(), ...patch }));
     } catch (_) {}
   }
-
-  function terapkanDataKonfigurasi(data) {
-    const groups = Array.isArray(data.selectedGroups)
-      ? data.selectedGroups.map((x) => String(x))
-      : [];
-    selectedGroups = new Set(groups);
-    groupsInitialized = Array.isArray(data.selectedGroups) && data.selectedGroups.length > 0;
+  function storageSet(patch) {
+    lsTulisCfg(patch);
+    try {
+      if (adaChromeStorage()) chrome.storage.local.set(patch);
+    } catch (_) {}
   }
 
   function loadConfig() {
     return new Promise((resolve) => {
-      const lsData = bacaLocalStorageCfg();
-      let sudahResolve = false;
-
-      const selesaiDengan = (sumberData) => {
-        if (sudahResolve) return;
-        sudahResolve = true;
-        const merged = { ...DEFAULTS, ...lsData, ...(sumberData || {}) };
-        terapkanDataKonfigurasi(merged);
-        resolve(merged);
-      };
-
       try {
-        if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-          chrome.storage.local.get(DEFAULTS, (data) => {
-            if (chrome.runtime?.lastError) {
-              selesaiDengan(lsData);
-            } else {
-              selesaiDengan(data || {});
-            }
-          });
-          setTimeout(() => selesaiDengan(lsData), 400);
-          return;
-        }
-      } catch (_) {}
+        const proses = (data) => {
+          const groups = Array.isArray(data.selectedGroups)
+            ? data.selectedGroups.map((x) => String(x))
+            : [];
 
-      selesaiDengan(lsData);
+          selectedGroups = new Set(groups);
+          groupsInitialized = Array.isArray(data.selectedGroups) && data.selectedGroups.length > 0;
+
+          const merged = { ...DEFAULTS, ...data };
+          // Data rute kosong tapi cadangan ada: pulihkan dari cadangan.
+          const jmlRute = Object.keys(merged.statTurunRute || {}).length;
+          const jmlCadangan = Object.keys(merged.statTurunRuteBackup || {}).length;
+          if (jmlRute === 0 && jmlCadangan > 0) {
+            merged.statTurunRute = merged.statTurunRuteBackup;
+            try {
+              storageSet({ statTurunRute: merged.statTurunRute });
+            } catch (_) {}
+            console.log("[NAFA IMPERIAL LUXURY] data rute dipulihkan dari cadangan:", jmlCadangan, "rute");
+          } else if (jmlRute === 0) {
+            const lokal = bacaCadanganLokal();
+            const jmlLokal = lokal ? Object.keys(lokal).length : 0;
+            if (jmlLokal > 0) {
+              merged.statTurunRute = lokal;
+              merged.statTurunRuteBackup = lokal;
+              try {
+                storageSet({ statTurunRute: lokal, statTurunRuteBackup: lokal });
+              } catch (_) {}
+              console.log("[NAFA IMPERIAL LUXURY] data rute dipulihkan dari cadangan situs:", jmlLokal, "rute");
+            } else {
+              console.log("[NAFA IMPERIAL LUXURY] data rute dimuat: 0 rute (kosong)");
+            }
+          } else {
+            tulisCadanganLokal(merged.statTurunRute);
+            console.log("[NAFA IMPERIAL LUXURY] data rute dimuat:", jmlRute, "rute");
+          }
+          if ((Number(merged.versiCfg) || 0) < 2) {
+            // Sekali saja: terapkan default baru jatah jalan/servis.
+            merged.kuotaBerangkatSebelumServis = DEFAULTS.kuotaBerangkatSebelumServis;
+            merged.jumlahUnitServisPerJatah = DEFAULTS.jumlahUnitServisPerJatah;
+            merged.versiCfg = 2;
+            try {
+              storageSet({
+                kuotaBerangkatSebelumServis: merged.kuotaBerangkatSebelumServis,
+                jumlahUnitServisPerJatah: merged.jumlahUnitServisPerJatah,
+                versiCfg: 2
+              });
+            } catch (_) {}
+          }
+          resolve(merged);
+        };
+        if (adaChromeStorage()) {
+          // Urutan prioritas: bawaan < salinan situs < chrome.storage.
+          chrome.storage.local.get(null, (all) => proses({ ...DEFAULTS, ...lsBacaCfg(), ...(all || {}) }));
+        } else {
+          console.log("[NAFA IMPERIAL LUXURY] chrome.storage tidak tersedia, memakai penyimpanan situs");
+          proses({ ...DEFAULTS, ...lsBacaCfg() });
+        }
+      } catch (_) {
+        resolve({ ...DEFAULTS, ...lsBacaCfg() });
+      }
     });
   }
 
   function saveConfigPartial(patch) {
     cfg = { ...cfg, ...patch };
-    tulisLocalStorageCfg(patch);
     try {
-      if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-        chrome.storage.local.set(patch);
-      }
+      storageSet(patch);
     } catch (_) {}
   }
 
+  // Hapus semua keputusan servis lama (cache bodi, cooldown "tidak perlu servis")
+  // supaya perubahan angka/centang di panel langsung berlaku.
+  function resetKeputusanServis() {
+    mapHasilScanBodiUnit = {};
+    mapSudahDicekTanpaServis = {};
+    mapProsesServisBodiUnit = {};
+    mapServisLanjutanUnit = {};
+    mapGagalTombolUmum.clear();
+  }
+
   function saveGroups() {
-    const groupsArr = [...selectedGroups];
-    tulisLocalStorageCfg({ selectedGroups: groupsArr });
     try {
-      if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-        chrome.storage.local.set({ selectedGroups: groupsArr });
-      }
+      storageSet({ selectedGroups: [...selectedGroups] });
     } catch (_) {}
   }
 
@@ -1114,37 +1365,58 @@
       const style = document.createElement("style");
       style.id = "nafa-imperial-luxury-style";
       style.textContent = `
-        #nafa-imperial-luxury-bot{position:fixed;right:12px;bottom:14px;z-index:2147483647;width:min(312px,calc(100vw - 24px));max-height:68vh;overflow:auto;box-sizing:border-box;padding:11px 12px;background:linear-gradient(165deg,#0f2b1f 0%,#091b14 100%);color:#ecfdf3;border:1px solid rgba(74,222,128,.28);border-radius:14px;box-shadow:0 10px 24px rgba(0,0,0,.5);font:11.5px/1.38 "Segoe UI",Arial,sans-serif;pointer-events:auto;font-variant-numeric:tabular-nums}
+        #nafa-imperial-luxury-bot{position:fixed;right:12px;bottom:14px;z-index:2147483647;width:min(322px,calc(100vw - 24px));max-height:80vh;overflow:auto;box-sizing:border-box;padding:10px 11px 8px;background:linear-gradient(165deg,#0f2b1f 0%,#091b14 100%);color:#ecfdf3;border:1px solid rgba(74,222,128,.26);border-radius:16px;box-shadow:0 12px 30px rgba(0,0,0,.55);font:11.5px/1.4 "Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums;pointer-events:auto}
+        #nafa-imperial-luxury-bot *{box-sizing:border-box}
         #nafa-imperial-luxury-bot::-webkit-scrollbar{width:5px}
-        #nafa-imperial-luxury-bot::-webkit-scrollbar-track{background:transparent}
         #nafa-imperial-luxury-bot::-webkit-scrollbar-thumb{background:rgba(134,239,172,.22);border-radius:999px}
-        #nafa-imperial-luxury-bot .head{display:flex;align-items:center;gap:7px;margin-bottom:9px;padding-bottom:8px;border-bottom:1px solid rgba(134,239,172,.14);font-weight:700;font-size:12px;letter-spacing:.2px}
+        #nafa-imperial-luxury-bot .head{display:flex;align-items:center;gap:7px;margin-bottom:8px;font-weight:700;font-size:12.5px;letter-spacing:.2px}
         #nafa-imperial-luxury-bot .dot{width:8px;height:8px;flex:0 0 8px;border-radius:50%;background:#4ade80;box-shadow:0 0 7px rgba(74,222,128,.75)}
-        #nafa-imperial-luxury-bot .active{margin-left:auto;color:#86efac;font-size:9.5px;font-weight:700;letter-spacing:.5px;background:rgba(34,197,94,.14);padding:2px 7px;border-radius:999px;border:1px solid rgba(74,222,128,.32)}
-        #nafa-imperial-luxury-bot .min-btn{background:rgba(255,255,255,.06);color:#dcfce7;border:1px solid rgba(134,239,172,.24);border-radius:7px;padding:1px 7px;cursor:pointer;font-size:11px;line-height:1.25}
+        #nafa-imperial-luxury-bot .active{margin-left:auto;color:#86efac;font-size:9.5px;font-weight:700;letter-spacing:.5px;background:rgba(34,197,94,.14);padding:2px 8px;border-radius:999px;border:1px solid rgba(74,222,128,.32)}
+        #nafa-imperial-luxury-bot .min-btn{background:rgba(255,255,255,.06);color:#dcfce7;border:1px solid rgba(134,239,172,.24);border-radius:7px;padding:1px 8px;cursor:pointer;font-size:11px;line-height:1.25}
         #nafa-imperial-luxury-bot .min-btn:hover{background:rgba(74,222,128,.18);border-color:rgba(74,222,128,.5)}
-        #nafa-imperial-luxury-bot .section-box{background:rgba(255,255,255,.03);border:1px solid rgba(134,239,172,.11);border-radius:10px;padding:7px 8px;margin-bottom:7px}
-        #nafa-imperial-luxury-bot .groups{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
-        #nafa-imperial-luxury-bot .group{display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border:1px solid rgba(134,239,172,.2);border-radius:8px;background:rgba(20,58,41,.65);color:#dcfce7;font-size:10px;font-weight:600;cursor:pointer}
+        #nafa-imperial-luxury-bot .stats{display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:6px}
+        #nafa-imperial-luxury-bot .tile{min-width:0;padding:5px 8px;background:rgba(255,255,255,.04);border:1px solid rgba(134,239,172,.1);border-radius:10px}
+        #nafa-imperial-luxury-bot .tile.wide{grid-column:1/-1}
+        #nafa-imperial-luxury-bot .tile small{display:block;font-size:8.5px;letter-spacing:.5px;text-transform:uppercase;color:#7fa690}
+        #nafa-imperial-luxury-bot .tile b{display:block;text-align:left;font-size:11px;color:#86efac;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+        #nafa-imperial-luxury-bot .last{margin:0 1px 6px;font-size:10px;color:#a7f3d0;overflow-wrap:anywhere;max-height:2.9em;overflow:hidden}
+        #nafa-imperial-luxury-bot details.sec{border-top:1px solid rgba(134,239,172,.12)}
+        #nafa-imperial-luxury-bot details.sec>summary{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;padding:7px 1px;font-size:10px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:#bbf7d0;user-select:none}
+        #nafa-imperial-luxury-bot details.sec>summary::-webkit-details-marker{display:none}
+        #nafa-imperial-luxury-bot details.sec>summary::after{content:"\\203A";font-size:15px;line-height:1;color:#6ee7a0;transform:rotate(90deg);transition:transform .15s}
+        #nafa-imperial-luxury-bot details.sec[open]>summary::after{transform:rotate(-90deg)}
+        #nafa-imperial-luxury-bot .sec-body{padding:0 0 8px}
+        #nafa-imperial-luxury-bot .groups{display:flex;flex-wrap:wrap;gap:4px}
+        #nafa-imperial-luxury-bot .group{display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border:1px solid rgba(134,239,172,.2);border-radius:999px;background:rgba(20,58,41,.65);color:#dcfce7;font-size:10px;font-weight:600;cursor:pointer}
         #nafa-imperial-luxury-bot .group:hover{background:rgba(34,197,94,.2);border-color:rgba(74,222,128,.45)}
         #nafa-imperial-luxury-bot .group input{margin:0;accent-color:#4ade80;cursor:pointer}
-        #nafa-imperial-luxury-bot .line{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:4px 0;font-size:10.5px}
-        #nafa-imperial-luxury-bot .line span{color:#9ec2ad}
-        #nafa-imperial-luxury-bot b{color:#86efac;font-weight:700;text-align:right}
-        #nafa-imperial-luxury-bot .opt{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:5px 0;padding:5px 7px;background:rgba(255,255,255,.035);border:1px solid rgba(134,239,172,.1);border-radius:9px}
-        #nafa-imperial-luxury-bot .opt label{display:flex;align-items:center;gap:6px;cursor:pointer;font-size:10.5px;color:#e6f9ed}
-        #nafa-imperial-luxury-bot .opt input[type="checkbox"]{margin:0;accent-color:#4ade80;cursor:pointer}
-        #nafa-imperial-luxury-bot .num-inp{width:48px;background:#103022;color:#ecfdf3;border:1px solid rgba(134,239,172,.28);border-radius:6px;font-size:10.5px;padding:2px 5px;text-align:right;outline:none}
-        #nafa-imperial-luxury-bot .num-inp:focus{border-color:#4ade80}
-        #nafa-imperial-luxury-bot select{background:#103022;color:#ecfdf3;border:1px solid rgba(134,239,172,.25);border-radius:7px;font-size:10.5px;padding:3px 6px;cursor:pointer;outline:none}
-        #nafa-imperial-luxury-bot select:focus{border-color:#4ade80}
-        #nafa-imperial-luxury-bot button.act{background:linear-gradient(180deg,#194833 0%,#123525 100%);color:#bbf7d0;border:1px solid rgba(74,222,128,.34);border-radius:7px;font-size:10px;font-weight:700;padding:3px 8px;cursor:pointer;white-space:nowrap}
+        #nafa-imperial-luxury-bot .grid2{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px}
+        #nafa-imperial-luxury-bot .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-bottom:6px}
+        #nafa-imperial-luxury-bot .fld{display:flex;flex-direction:column;gap:3px;min-width:0}
+        #nafa-imperial-luxury-bot .fld>span{font-size:9.5px;line-height:1.2;color:#8fb39e}
+        #nafa-imperial-luxury-bot .num,#nafa-imperial-luxury-bot select{width:100%;background:#103022;color:#ecfdf3;border:1px solid rgba(134,239,172,.25);border-radius:8px;font-size:11px;padding:4px 6px;outline:none}
+        #nafa-imperial-luxury-bot .num{text-align:center}
+        #nafa-imperial-luxury-bot .num:disabled{opacity:.45;cursor:not-allowed}
+        #nafa-imperial-luxury-bot .num:focus,#nafa-imperial-luxury-bot select:focus{border-color:#4ade80}
+        #nafa-imperial-luxury-bot select{cursor:pointer;padding:4px 4px}
+        #nafa-imperial-luxury-bot .tg{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 1px;font-size:11px;color:#e6f9ed;cursor:pointer}
+        #nafa-imperial-luxury-bot .tg input{appearance:none;-webkit-appearance:none;flex:0 0 30px;width:30px;height:17px;margin:0;border-radius:999px;background:#274636;position:relative;cursor:pointer;transition:background .18s}
+        #nafa-imperial-luxury-bot .tg input::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:#cfe9da;transition:transform .18s}
+        #nafa-imperial-luxury-bot .tg input:checked{background:#22c55e}
+        #nafa-imperial-luxury-bot .tg input:checked::after{transform:translateX(13px);background:#fff}
+        #nafa-imperial-luxury-bot .btns{display:flex;gap:5px;margin-top:4px}
+        #nafa-imperial-luxury-bot button.act{flex:1;background:linear-gradient(180deg,#194833 0%,#123525 100%);color:#bbf7d0;border:1px solid rgba(74,222,128,.34);border-radius:8px;font-size:10.5px;font-weight:700;padding:5px 8px;cursor:pointer;white-space:nowrap}
         #nafa-imperial-luxury-bot button.act:hover{background:linear-gradient(180deg,#225e43 0%,#174330 100%);border-color:#4ade80;color:#fff}
-        #nafa-imperial-luxury-bot button.act:active{transform:scale(.97)}
-        #nafa-imperial-luxury-bot .note{font-size:10px;color:#8fb39e}
-        #nafa-imperial-luxury-bot .status-box{margin-top:7px;padding:7px 8px;background:rgba(0,0,0,.22);border:1px solid rgba(134,239,172,.12);border-radius:10px}
-        #nafa-imperial-luxury-bot .last{font-size:10px;margin-top:6px;padding-top:6px;border-top:1px solid rgba(134,239,172,.14);color:#a7f3d0;overflow-wrap:anywhere}
+        #nafa-imperial-luxury-bot button.act:active{transform:scale(.98)}
+        #nafa-imperial-luxury-bot .note{font-size:9.5px;color:#7fa690;margin:2px 1px 6px;line-height:1.3}
+        #nafa-imperial-luxury-bot .line{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:3px 0;font-size:10.5px}
+        #nafa-imperial-luxury-bot .line span{color:#9ec2ad}
+        #nafa-imperial-luxury-bot .line b{color:#86efac;font-weight:700;text-align:right}
         #nafa-imperial-luxury-bot .route-log{font-size:9.5px;line-height:1.35;margin-top:6px;padding-top:6px;border-top:1px dashed rgba(134,239,172,.14);color:#86efac;white-space:pre-line;max-height:120px;overflow:auto;overflow-wrap:anywhere}
+        #nafa-imperial-luxury-bot .rrow{display:flex;justify-content:space-between;align-items:center;gap:6px;margin:1px 0}
+        #nafa-imperial-luxury-bot .rrow span{min-width:0;overflow-wrap:anywhere}
+        #nafa-imperial-luxury-bot .rdel{flex:0 0 auto;background:rgba(255,255,255,.06);color:#fca5a5;border:1px solid rgba(252,165,165,.3);border-radius:6px;font-size:11px;line-height:1.2;padding:0 6px;cursor:pointer}
+        #nafa-imperial-luxury-bot .rdel:hover{background:rgba(248,113,113,.22);color:#fff}
       `;
       document.head?.appendChild(style);
     }
@@ -1156,200 +1428,112 @@
         <i class="dot"></i>
         <span>Nafa Imperial Luxury</span>
         <span class="active" id="nil-mode">ACTIVE</span>
-        <button id="nil-bot-toggle" class="act" type="button">BOT ON</button>
         <button id="nil-min" class="min-btn" type="button">${diminimize ? "+" : "_"}</button>
       </div>
       <div id="nil-body" style="display:${diminimize ? "none" : "block"}">
-        <div class="section-box">
-          <div class="note">Grup armada (prioritas rute beda)</div>
-          <div class="groups" id="nil-groups">Memindai armada...</div>
+        <div class="stats">
+          <div class="tile wide"><small>Status</small><b id="nil-status">Memulai</b></div>
+          <div class="tile"><small>Jalan</small><b id="nil-jalan">Menunggu Standby</b></div>
+          <div class="tile"><small>Sesi / PP</small><b id="nil-sesi">Sesi 1 (0/0)</b></div>
+          <div class="tile wide"><small>Armada aktif</small><b id="nil-target">Memindai...</b></div>
         </div>
+        <div class="last" id="nil-last">Memulai</div>
 
-        <div class="opt">
-          <span>Max jalan (0 = bebas):</span>
-          <div style="display:flex;align-items:center;gap:4px">
-            <input id="nil-max-jalan" class="num-inp" type="number" min="0" max="9999" step="1" />
-            <span id="nil-hitung-jalan" class="note">0/∞</span>
-            <button id="nil-reset-jalan" class="act" type="button">Reset</button>
+        <details class="sec" open>
+          <summary>Armada</summary>
+          <div class="sec-body">
+            <div class="groups" id="nil-groups">Memindai armada...</div>
           </div>
-        </div>
+        </details>
 
-        <div class="opt">
-          <span>Jatah jalan / servis:</span>
-          <div style="display:flex;align-items:center;gap:4px">
-            <input id="nil-jatah-jalan" class="num-inp" type="number" min="1" max="999" step="1" />
-            <span class="note">jalan &rarr;</span>
-            <input id="nil-jatah-servis" class="num-inp" type="number" min="1" max="50" step="1" />
-            <span class="note">servis</span>
+        <details class="sec" open>
+          <summary>Servis</summary>
+          <div class="sec-body">
+            <label class="tg"><span>Servis umum otomatis</span><input id="nil-auto-servis-umum" type="checkbox" /></label>
+            <label class="tg"><span>Servis bodi otomatis</span><input id="nil-auto-servis-bodi" type="checkbox" /></label>
+            <div class="grid3" style="margin-top:6px">
+              <label class="fld" title="Batas dasar. Servis umum dikerjakan kalau kondisi unit sama atau di bawah angka ini. Rute yang turunnya kecil bisa diberi batas lebih longgar oleh mode otomatis"><span>Umum ≤ %</span><input class="num" id="nil-batas-servis-umum" type="number" min="0" max="100" step="1" /></label>
+              <label class="fld" title="Servis bodi dikerjakan kalau rata-rata bodi sama atau di bawah angka ini"><span>Bodi rata² ≤ %</span><input class="num" id="nil-batas-bodi" type="number" min="0" max="100" step="1" /></label>
+              <label class="fld" title="Detail unit baru dibuka untuk cek bodi setelah N kali berangkat"><span>Cek bodi tiap N berangkat</span><input class="num" id="nil-cek-bodi-n" type="number" min="1" max="20" step="1" /></label>
+              <label class="fld" title="Detail unit tidak dibuka lagi untuk cek servis umum selama kurang dari N kali berangkat setelah scan baik atau servis umum"><span>Cek servis umum tiap N berangkat</span><input class="num" id="nil-cek-umum-n" type="number" min="1" max="20" step="1" /></label>
+              <label class="fld" title="Jumlah maksimal unit siap yang diberangkatkan sekaligus dalam satu scan. 1 = satu per satu seperti sebelumnya."><span>Berangkat per scan (maks)</span><input class="num" id="nil-berangkat-scan" type="number" min="1" max="20" step="1" /></label>
+            </div>
+            <label class="tg" title="Bot belajar seberapa besar kondisi unit turun per rute. Rute yang turunnya kecil dilepas lebih longgar, rute yang turunnya paling besar tetap memakai batas Umum di atas"><span>Batas per rute otomatis</span><input id="nil-auto-batas-rute" type="checkbox" /></label>
+            <div class="note" id="nil-batas-rute-info">-</div>
+            <label class="tg" title="Bot mengatur jatah jalan : servis sendiri dari jumlah antrean servis dan unit siap"><span>Jatah otomatis</span><input id="nil-auto-jatah" type="checkbox" /></label>
+            <div class="note" id="nil-jatah-info">-</div>
+            <div class="grid2">
+              <label class="fld" title="Jumlah unit berangkat sebelum bot menjalankan siklus servis"><span>Jatah jalan</span><input class="num" id="nil-kuota-jalan" type="number" min="1" max="200" step="1" /></label>
+              <label class="fld" title="Jumlah unit yang diservis tiap siklus servis"><span>Jatah servis</span><input class="num" id="nil-jatah-servis" type="number" min="1" max="50" step="1" /></label>
+            </div>
+            <div class="btns">
+              <button id="nil-btn-monitor" class="act" type="button">Monitor Unit</button>
+              <button id="nil-btn-servis" class="act" type="button">Cek Siklus</button>
+            </div>
           </div>
-        </div>
+        </details>
 
-        <div class="opt">
-          <span>Batas servis (&le;%):</span>
-          <input id="nil-batas-servis" class="num-inp" type="number" min="0" max="100" step="1" />
-        </div>
-
-        <div class="opt">
-          <span>Batas avg bodi (&le;%):</span>
-          <input id="nil-batas-bodi" class="num-inp" type="number" min="0" max="100" step="1" />
-        </div>
-
-        <div class="opt">
-          <span>Jeda rute sama:</span>
-          <select id="nil-unit-delay">
-            <option value="1000">1 Detik</option>
-            <option value="3000">3 Detik</option>
-            <option value="5000">5 Detik</option>
-            <option value="10000">10 Detik</option>
-            <option value="30000">30 Detik</option>
-            <option value="50000">50 Detik</option>
-            <option value="60000">1 Menit</option>
-            <option value="90000">1 Menit 30 Detik</option>
-            <option value="120000">2 Menit</option>
-            <option value="150000">2 Menit 30 detik</option>
-            <option value="180000">3 Menit</option>
-          </select>
-        </div>
-
-        <div class="opt">
-          <span>Jeda rute berbeda:</span>
-          <select id="nil-diff-route-delay">
-            <option value="1000">1 Detik</option>
-            <option value="3000">3 Detik</option>
-            <option value="5000">5 Detik</option>
-            <option value="10000">10 detik</option>
-            <option value="15000">15 detik</option>
-            <option value="30000">30 Detik</option>
-            <option value="60000">1 Menit</option>
-            <option value="90000">1 Menit 30 Detik</option>
-            <option value="120000">2 Menit</option>
-            <option value="180000">3 Menit</option>
-          </select>
-        </div>
-
-        <div class="opt">
-          <span>Refresh ikon:</span>
-          <select id="nil-refresh-select">
-            <option value="120000">2 Menit</option>
-            <option value="300000">5 Menit</option>
-            <option value="600000">10 Menit</option>
-            <option value="1200000">20 Menit</option>
-            <option value="0">Mati</option>
-          </select>
-        </div>
-
-        <div class="opt">
-          <label><input id="nil-servis-siklus" type="checkbox" checked /> Siklus Servis &lt;=<span id="nil-lbl-servis">90%</span> &amp; Bodi &lt;=<span id="nil-lbl-bodi">50%</span></label>
-          <div style="display:flex;gap:4px">
-            <button id="nil-btn-monitor" class="act" type="button">Monitor Unit</button>
-            <button id="nil-btn-servis" class="act" type="button">Cek Siklus</button>
+        <details class="sec">
+          <summary>Jeda &amp; Refresh</summary>
+          <div class="sec-body">
+            <div class="grid2">
+              <label class="fld"><span>Jeda rute sama</span>
+                <select id="nil-unit-delay">
+                  <option value="1000">1 Detik</option>
+		  <option value="2000">2 Detik</option>
+                  <option value="3000">3 Detik</option>
+                  <option value="5000">5 Detik</option>
+                  <option value="10000">10 Detik</option>
+                  <option value="30000">30 Detik</option>
+                  <option value="50000">50 Detik</option>
+                  <option value="60000">1 Menit</option>
+                  <option value="90000">1 Menit 30 Detik</option>
+                  <option value="120000">2 Menit</option>
+                  <option value="150000">2 Menit 30 Detik</option>
+                  <option value="180000">3 Menit</option>
+                </select>
+              </label>
+              <label class="fld"><span>Jeda rute beda</span>
+                <select id="nil-diff-route-delay">
+                  <option value="1000">1 Detik</option>
+		  <option value="2000">2 Detik</option>
+                  <option value="3000">3 Detik</option>
+                  <option value="5000">5 Detik</option>
+                  <option value="10000">10 Detik</option>
+                  <option value="15000">15 Detik</option>
+                  <option value="30000">30 Detik</option>
+                  <option value="60000">1 Menit</option>
+                  <option value="90000">1 Menit 30 Detik</option>
+                  <option value="120000">2 Menit</option>
+                  <option value="180000">3 Menit</option>
+                </select>
+              </label>
+            </div>
+            <label class="fld" style="margin-bottom:6px"><span>Refresh ikon</span>
+              <select id="nil-refresh-select">
+                <option value="120000">2 Menit</option>
+                <option value="300000">5 Menit</option>
+                <option value="600000">10 Menit</option>
+                <option value="1200000">20 Menit</option>
+                <option value="0">Mati</option>
+              </select>
+            </label>
+            <label class="tg"><span>Auto ke Armada Bus</span><input id="nil-auto-menu" type="checkbox" checked /></label>
           </div>
-        </div>
+        </details>
 
-        <div class="opt">
-          <label><input id="nil-auto-menu" type="checkbox" checked /> Auto ke Armada Bus</label>
-        </div>
-
-        <div class="status-box">
-          <div class="line"><span>Refresh Halaman</span><b id="nil-page">DIHINDARI</b></div>
-          <div class="line"><span>Refresh Icon</span><b id="nil-refresh">10:00</b></div>
-          <div class="line"><span>Keep-Alive</span><b id="nil-keepalive">#0 (Belum)</b></div>
-          <div class="line"><span>Jalan</span><b id="nil-jalan">Menunggu Standby</b></div>
-          <div class="line"><span>Armada aktif</span><b id="nil-target">Memindai...</b></div>
-          <div class="line"><span>Status</span><b id="nil-status">Memulai</b></div>
-          <div class="line"><span>Sesi / PP</span><b id="nil-sesi">Sesi 1 (0/0)</b></div>
-          <div class="last" id="nil-last">Memulai</div>
-          <div class="route-log" id="nil-routes">Rute sama: memantau...</div>
-        </div>
+        <details class="sec">
+          <summary>Info &amp; Rute</summary>
+          <div class="sec-body">
+            <div class="line"><span>Refresh halaman</span><b id="nil-page">DIHINDARI</b></div>
+            <div class="line"><span>Refresh ikon</span><b id="nil-refresh">10:00</b></div>
+            <div class="route-log" id="nil-routes">Rute sama: memantau...</div>
+            <div class="route-log" id="nil-turun-rute">-</div>
+          </div>
+        </details>
       </div>
     `;
     (document.body || document.documentElement).appendChild(el);
-
-    $("#nil-bot-toggle")?.addEventListener("click", () => {
-      const nextState = !isBotEnabled();
-      saveConfigPartial({ botEnabled: nextState });
-      sinkronkanTampilanKontrolTambahan();
-      message(nextState ? "Bot diaktifkan (ON)" : "Bot dimatikan sementara (OFF)");
-      render(true);
-      if (nextState) jadwalScanCepat(450);
-    });
-
-    const inpMaxJalan = $("#nil-max-jalan");
-    if (inpMaxJalan) {
-      inpMaxJalan.value = String(getMaxJalan());
-      const simpanMax = () => {
-        const val = Math.max(0, Math.floor(Number(inpMaxJalan.value) || 0));
-        saveConfigPartial({ maxJalan: val });
-        sinkronkanTampilanKontrolTambahan();
-        message(val > 0 ? `Max jalan diatur ke ${val} kali` : "Max jalan diatur ke bebas (0)");
-        render(true);
-      };
-      inpMaxJalan.addEventListener("change", simpanMax);
-      inpMaxJalan.addEventListener("blur", simpanMax);
-    }
-
-    $("#nil-reset-jalan")?.addEventListener("click", () => {
-      totalJalanSesiIni = 0;
-      sinkronkanTampilanKontrolTambahan();
-      message("Hitungan jalan sesi direset ke 0");
-      render(true);
-      if (isBotEnabled()) jadwalScanCepat(500);
-    });
-
-    const inpJatahJalan = $("#nil-jatah-jalan");
-    const inpJatahServis = $("#nil-jatah-servis");
-    if (inpJatahJalan) {
-      inpJatahJalan.value = String(getJatahJalan());
-      const simpanJJ = () => {
-        const val = Math.max(1, Math.floor(Number(inpJatahJalan.value) || 7));
-        saveConfigPartial({ jatahJalan: val });
-        inpJatahJalan.value = String(val);
-        message(`Jatah jalan diatur tiap ${val}x jalan`);
-        render(true);
-      };
-      inpJatahJalan.addEventListener("change", simpanJJ);
-      inpJatahJalan.addEventListener("blur", simpanJJ);
-    }
-    if (inpJatahServis) {
-      inpJatahServis.value = String(getJatahServis());
-      const simpanJS = () => {
-        const val = Math.max(1, Math.floor(Number(inpJatahServis.value) || 2));
-        saveConfigPartial({ jatahServis: val });
-        inpJatahServis.value = String(val);
-        message(`Jatah servis diatur ${val} unit`);
-        render(true);
-      };
-      inpJatahServis.addEventListener("change", simpanJS);
-      inpJatahServis.addEventListener("blur", simpanJS);
-    }
-
-    const inpBatasServis = $("#nil-batas-servis");
-    if (inpBatasServis) {
-      inpBatasServis.value = String(getBatasServis());
-      const simpanServis = () => {
-        const val = Math.min(100, Math.max(0, Math.floor(Number(inpBatasServis.value) || 0)));
-        saveConfigPartial({ batasServis: val });
-        sinkronkanTampilanKontrolTambahan();
-        message(`Batas servis diatur <=${val}%`);
-        render(true);
-      };
-      inpBatasServis.addEventListener("change", simpanServis);
-      inpBatasServis.addEventListener("blur", simpanServis);
-    }
-
-    const inpBatasBodi = $("#nil-batas-bodi");
-    if (inpBatasBodi) {
-      inpBatasBodi.value = String(getBatasBodi());
-      const simpanBodi = () => {
-        const val = Math.min(100, Math.max(0, Math.floor(Number(inpBatasBodi.value) || 0)));
-        saveConfigPartial({ batasBodi: val });
-        sinkronkanTampilanKontrolTambahan();
-        message(`Batas rata-rata bodi diatur <=${val}%`);
-        render(true);
-      };
-      inpBatasBodi.addEventListener("change", simpanBodi);
-      inpBatasBodi.addEventListener("blur", simpanBodi);
-    }
 
     const selUnitDelay = $("#nil-unit-delay");
     if (selUnitDelay) {
@@ -1378,15 +1562,92 @@
       });
     }
 
-    const cbSiklus = $("#nil-servis-siklus");
-    if (cbSiklus) {
-      const aktifAwal = Boolean(cfg.autoServis80 || cfg.autoServisBodi10);
-      cbSiklus.checked = aktifAwal;
-      cbSiklus.addEventListener("change", () => {
-        saveConfigPartial({
-          autoServis80: cbSiklus.checked,
-          autoServisBodi10: cbSiklus.checked
-        });
+    const cbServisUmum = $("#nil-auto-servis-umum");
+if (cbServisUmum) {
+  cbServisUmum.checked = Boolean(cfg.autoServis80);
+  cbServisUmum.addEventListener("change", () => {
+    saveConfigPartial({
+      autoServis80: cbServisUmum.checked
+    });
+    resetKeputusanServis();
+    render(true);
+  });
+}
+
+const cbServisBodi = $("#nil-auto-servis-bodi");
+if (cbServisBodi) {
+  cbServisBodi.checked = Boolean(cfg.autoServisBodi10);
+  cbServisBodi.addEventListener("change", () => {
+    saveConfigPartial({
+      autoServisBodi10: cbServisBodi.checked
+    });
+    resetKeputusanServis();
+    render(true);
+  });
+}
+
+const inpBatasUmum = $("#nil-batas-servis-umum");
+if (inpBatasUmum) {
+  inpBatasUmum.value = String(getBatasServisUmum());
+
+  inpBatasUmum.addEventListener("change", () => {
+    const raw = Number(inpBatasUmum.value);
+    const val = inpBatasUmum.value.trim() === "" || !Number.isFinite(raw)
+      ? DEFAULTS.batasServisUmum
+      : Math.max(0, Math.min(100, Math.round(raw)));
+    inpBatasUmum.value = String(val);
+    saveConfigPartial({ batasServisUmum: val });
+    resetKeputusanServis();
+    render(true);
+  });
+}
+
+const inpBatasBodi = $("#nil-batas-bodi");
+if (inpBatasBodi) {
+  inpBatasBodi.value = String(getBatasAvgBodi());
+
+  inpBatasBodi.addEventListener("change", () => {
+    const raw = Number(inpBatasBodi.value);
+    const val = inpBatasBodi.value.trim() === "" || !Number.isFinite(raw)
+      ? DEFAULTS.batasAvgBodi
+      : Math.max(0, Math.min(100, Math.round(raw)));
+    inpBatasBodi.value = String(val);
+    saveConfigPartial({ batasAvgBodi: val });
+    resetKeputusanServis();
+    render(true);
+  });
+}
+
+    const inpCekBodiN = $("#nil-cek-bodi-n");
+    if (inpCekBodiN) {
+      inpCekBodiN.value = String(getCekBodiTiapN());
+      inpCekBodiN.addEventListener("change", () => {
+        const val = Math.max(1, Math.min(20, Math.floor(Number(inpCekBodiN.value) || DEFAULTS.cekBodiTiapNBerangkat)));
+        inpCekBodiN.value = String(val);
+        saveConfigPartial({ cekBodiTiapNBerangkat: val });
+        render(true);
+      });
+    }
+
+    const inpBerangkatScan = $("#nil-berangkat-scan");
+    if (inpBerangkatScan) {
+      const nilaiAwal = Math.max(1, Math.min(20, Math.floor(Number(cfg.berangkatPerScan)) || DEFAULTS.berangkatPerScan));
+      inpBerangkatScan.value = String(nilaiAwal);
+      inpBerangkatScan.addEventListener("change", () => {
+        const val = Math.max(1, Math.min(20, Math.floor(Number(inpBerangkatScan.value)) || DEFAULTS.berangkatPerScan));
+        inpBerangkatScan.value = String(val);
+        saveConfigPartial({ berangkatPerScan: val });
+      });
+    }
+    const inpCekUmumN = $("#nil-cek-umum-n");
+    if (inpCekUmumN) {
+      inpCekUmumN.value = String(getCekUmumTiapN());
+      inpCekUmumN.addEventListener("change", () => {
+        const val = Math.max(1, Math.min(20, Math.floor(Number(inpCekUmumN.value) || DEFAULTS.cekUmumTiapNBerangkat)));
+        inpCekUmumN.value = String(val);
+        saveConfigPartial({ cekUmumTiapNBerangkat: val });
+        resetKeputusanServis();
+        render(true);
       });
     }
 
@@ -1394,6 +1655,60 @@
     if (cbMenu) {
       cbMenu.checked = Boolean(cfg.autoOpenMenu);
       cbMenu.addEventListener("change", () => saveConfigPartial({ autoOpenMenu: cbMenu.checked }));
+    }
+
+    const cbAutoBatasRute = $("#nil-auto-batas-rute");
+    if (cbAutoBatasRute) {
+      cbAutoBatasRute.checked = Boolean(cfg.autoBatasRute);
+      cbAutoBatasRute.addEventListener("change", () => {
+        saveConfigPartial({ autoBatasRute: cbAutoBatasRute.checked });
+        resetKeputusanServis();
+        render(true);
+      });
+    }
+
+    const cbAutoJatah = $("#nil-auto-jatah");
+    if (cbAutoJatah) {
+      cbAutoJatah.checked = Boolean(cfg.autoJatah);
+      cbAutoJatah.addEventListener("change", () => {
+        if (cbAutoJatah.checked) {
+          saveConfigPartial({ autoJatah: true });
+        } else {
+          // Dimatikan: lanjutkan dengan angka yang tadi dipakai otomatis sebagai angka manual.
+          const patch = { autoJatah: false };
+          if (jatahAuto.jalan) patch.kuotaBerangkatSebelumServis = jatahAuto.jalan;
+          if (jatahAuto.servis) patch.jumlahUnitServisPerJatah = jatahAuto.servis;
+          saveConfigPartial(patch);
+          const ik = $("#nil-kuota-jalan");
+          const ij = $("#nil-jatah-servis");
+          if (ik) ik.value = String(getKuotaBerangkatSebelumServis());
+          if (ij) ij.value = String(getJumlahUnitServisPerJatah());
+        }
+        resetJatahOtomatis();
+        render(true);
+      });
+    }
+
+    const inpKuotaJalan = $("#nil-kuota-jalan");
+    if (inpKuotaJalan) {
+      inpKuotaJalan.value = String(getKuotaBerangkatSebelumServis());
+      inpKuotaJalan.addEventListener("change", () => {
+        const val = Math.max(1, Math.min(200, Math.floor(Number(inpKuotaJalan.value) || DEFAULTS.kuotaBerangkatSebelumServis)));
+        inpKuotaJalan.value = String(val);
+        saveConfigPartial({ kuotaBerangkatSebelumServis: val });
+        render(true);
+      });
+    }
+
+    const inpJatahServis = $("#nil-jatah-servis");
+    if (inpJatahServis) {
+      inpJatahServis.value = String(getJumlahUnitServisPerJatah());
+      inpJatahServis.addEventListener("change", () => {
+        const val = Math.max(1, Math.min(50, Math.floor(Number(inpJatahServis.value) || DEFAULTS.jumlahUnitServisPerJatah)));
+        inpJatahServis.value = String(val);
+        saveConfigPartial({ jumlahUnitServisPerJatah: val });
+        render(true);
+      });
     }
 
     $("#nil-min")?.addEventListener("click", () => {
@@ -1413,7 +1728,6 @@
       prosesSiklusServisTerpadu(false);
     });
 
-    sinkronkanTampilanKontrolTambahan();
     renderGroups();
     render(true);
   }
@@ -1444,47 +1758,33 @@
 
   function render(force = false) {
     if (!$("#nafa-imperial-luxury-bot")) dashboard();
-    sinkronkanTampilanKontrolTambahan();
-
-    const aktif = isBotEnabled();
-    const modeEl = $("#nil-mode");
-    if (modeEl) {
-      modeEl.textContent = aktif ? "ACTIVE" : "OFF";
-      modeEl.style.color = aktif ? "#86efac" : "#fca5a5";
-      modeEl.style.background = aktif ? "rgba(34,197,94,.14)" : "rgba(239,68,68,.18)";
-      modeEl.style.borderColor = aktif ? "rgba(74,222,128,.32)" : "rgba(248,113,113,.45)";
-    }
 
     const pageText = pausedForLogin ? "LOGIN DIPERLUKAN" : "DIHINDARI";
     const refreshText = refreshBusy
       ? "MEMUAT..."
       : (cfg.gameRefreshMs > 0 ? fmt(nextRefresh - Date.now()) : "MATI");
-    const kaText = formatKeepAliveStatus();
     const waits = [...busStates.values()].filter((s) => s.phase === "standby" || s.phase === "retry");
-    const jalanText = !aktif
-      ? "Bot OFF"
-      : (tercapaiBatasJalan()
-          ? `Limit ${totalJalanSesiIni}/${getMaxJalan()}`
-          : (waits.length
-              ? fmt(Math.min(...waits.map((s) => s.due - Date.now())))
-              : "Menunggu Standby"));
+    const jalanText = waits.length
+      ? fmt(Math.min(...waits.map((s) => s.due - Date.now())))
+      : "Menunggu Standby";
     const activeNames = selectedBusNames();
     const targetText = activeNames.length
       ? `${activeNames.length} bus / ${selectedGroups.size} grup`
       : "Tidak ada";
     const statusText = pausedForLogin
       ? "Login diperlukan"
-      : (!aktif
-          ? "Bot OFF"
-          : (tercapaiBatasJalan()
-              ? "Target jalan tercapai"
-              : (insidenBusy ? "Insiden & Mogok" : (servisBusy ? `Servis <=${getBatasServis()}% & Bodi <=${getBatasBodi()}%` : (busy ? "Memindai" : "Memantau")))));
+      : (insidenBusy ? "Insiden & Mogok" : (servisBusy ? `Servis <=${getBatasServisUmum()}% & Bodi <=${getBatasAvgBodi()}%` : (busy ? "Memindai" : "Memantau")));
     const infoSesi = hitungInfoSesiArmada();
     const sesiText = `Sesi ${infoSesi.sesi} (${infoSesi.selesaiCount}/${infoSesi.totalCount})`;
     const lastText = lastError ? `${lastMessage} — ${lastError}` : lastMessage;
     const routesText = lastRouteSummary || "Rute sama: memantau...";
 
-    const snap = `${pageText}|${refreshText}|${kaText}|${jalanText}|${targetText}|${statusText}|${sesiText}|${lastText}|${routesText}|${lastUnitStatusList.length}|${totalJalanSesiIni}|${getMaxJalan()}|${getJatahJalan()}|${getJatahServis()}|${getBatasServis()}|${getBatasBodi()}`;
+    const jatahText = cfg.autoJatah
+      ? `Otomatis ${getKuotaBerangkatSebelumServis()} : ${getJumlahUnitServisPerJatah()} • antrean servis ${Math.round(jatahAuto.antreanEma ?? 0)} • siap ${Math.round(jatahAuto.siapEma ?? 0)}`
+      : "Manual: pakai angka di bawah";
+
+    const batasRute = ringkasBatasRute();
+    const snap = `${batasRute.head}|${batasRute.detail}|${pageText}|${refreshText}|${jalanText}|${targetText}|${statusText}|${sesiText}|${lastText}|${routesText}|${lastUnitStatusList.length}|${jatahText}`;
     if (!force && snap === lastRenderSnapshot) {
       if (monitorTerbuka) renderMonitorUnit();
       return;
@@ -1493,7 +1793,6 @@
 
     const pageEl = $("#nil-page");
     const refEl = $("#nil-refresh");
-    const kaEl = $("#nil-keepalive");
     const jalanEl = $("#nil-jalan");
     const targetEl = $("#nil-target");
     const statusEl = $("#nil-status");
@@ -1503,12 +1802,30 @@
 
     if (pageEl && pageEl.textContent !== pageText) pageEl.textContent = pageText;
     if (refEl && refEl.textContent !== refreshText) refEl.textContent = refreshText;
-    if (kaEl && kaEl.textContent !== kaText) kaEl.textContent = kaText;
     if (jalanEl && jalanEl.textContent !== jalanText) jalanEl.textContent = jalanText;
     if (targetEl && targetEl.textContent !== targetText) targetEl.textContent = targetText;
     if (statusEl && statusEl.textContent !== statusText) statusEl.textContent = statusText;
     if (sesiEl && sesiEl.textContent !== sesiText) sesiEl.textContent = sesiText;
     if (lastEl && lastEl.textContent !== lastText) lastEl.textContent = lastText;
+
+    const batasRuteInfoEl = $("#nil-batas-rute-info");
+    if (batasRuteInfoEl && batasRuteInfoEl.textContent !== batasRute.head) batasRuteInfoEl.textContent = batasRute.head;
+    const turunRuteEl = $("#nil-turun-rute");
+    renderDaftarTurunRute(turunRuteEl, batasRute);
+
+    const jatahInfoEl = $("#nil-jatah-info");
+    if (jatahInfoEl && jatahInfoEl.textContent !== jatahText) jatahInfoEl.textContent = jatahText;
+    const autoJatahOn = Boolean(cfg.autoJatah);
+    const inpK = $("#nil-kuota-jalan");
+    const inpJ = $("#nil-jatah-servis");
+    if (inpK) {
+      inpK.disabled = autoJatahOn;
+      if (autoJatahOn) inpK.value = String(getKuotaBerangkatSebelumServis());
+    }
+    if (inpJ) {
+      inpJ.disabled = autoJatahOn;
+      if (autoJatahOn) inpJ.value = String(getJumlahUnitServisPerJatah());
+    }
     if (routesEl && routesEl.textContent !== routesText) routesEl.textContent = routesText;
 
     if (monitorTerbuka) renderMonitorUnit();
@@ -1551,7 +1868,7 @@
   }
 
   async function refreshGame() {
-    if (!isBotEnabled() || pausedForLogin || refreshBusy || cfg.gameRefreshMs <= 0) return;
+    if (pausedForLogin || refreshBusy || cfg.gameRefreshMs <= 0) return;
 
     const button = findRefreshButton();
     if (!button) {
@@ -1625,19 +1942,41 @@
   }
 
   function ekstrakPersenKondisi(teks) {
-    const batasServis = getBatasServis();
     const clean = (teks || "").replace(/\s+/g, " ");
     const matches = [...clean.matchAll(/(\d{1,3})\s*%/g)]
       .map((m) => Number(m[1]))
       .filter((v) => v >= 0 && v <= 100);
     if (!matches.length) return null;
-    if (matches.includes(100) && !matches.some((v) => v <= batasServis)) return 100;
+    if (matches.includes(100) && !matches.some((v) => v <= getBatasServisUmum())) return 100;
     return matches[0];
   }
 
   function bukanServisBodi(teks) {
     const lower = (teks || "").toLowerCase();
     return !(/\b(servis\s*bodi|bodi|body|cat|interior|kursi|kabin)\b/.test(lower));
+  }
+
+  // Teks halaman game TANPA panel bot sendiri. Panel bot menampilkan pesan seperti
+  // "hasil scan baik -> siap jalan"; kalau ikut terbaca, unit berikutnya salah dianggap sudah baik.
+  function teksHalamanTanpaBot(rootScope = document) {
+    // Kalau yang diminta sebuah elemen (bukan seluruh dokumen), pakai teks elemen itu saja.
+    if (rootScope !== document && !rootScope.body) return rootScope.innerText || "";
+    const body = rootScope.body || document.body;
+    if (!body) return "";
+    const bots = [...document.querySelectorAll("#nafa-imperial-luxury-bot, #nil-unit-monitor")];
+    if (!bots.length) return body.innerText || "";
+    const prev = bots.map((b) => b.style.display);
+    let teks = "";
+    try {
+      bots.forEach((b) => b.style.setProperty("display", "none", "important"));
+      teks = body.innerText || "";
+    } finally {
+      bots.forEach((b, i) => {
+        b.style.removeProperty("display");
+        if (prev[i]) b.style.display = prev[i];
+      });
+    }
+    return teks;
   }
 
   function ambilRootAksiServis() {
@@ -1650,7 +1989,7 @@
     const dialog = [...document.querySelectorAll("[role='dialog'], [aria-modal='true'], .modal")].reverse().find(visible);
     if (dialog) return true;
 
-    const txt = norm(document.body?.innerText || "");
+    const txt = norm(teksHalamanTanpaBot());
     if (!txt) return false;
     return (
       txt.includes("scan ulang") ||
@@ -1747,9 +2086,10 @@
     return false;
   }
 
-  function cariBarisDanDetailServis(name, cachedCandidates = null) {
+  function cariBarisDanDetailServis(name, cachedCandidates = null, poolPenuh = null) {
     const targetNorm = norm(name);
     const pool = cachedCandidates || ambilKandidatLabelUnit();
+    const poolUnitLain = poolPenuh || pool;
     const candidates = pool.filter((el) => {
       if (!visible(el)) return false;
       const raw = el.textContent || "";
@@ -1774,7 +2114,7 @@
 
       let anc = nameEl.parentElement;
       for (let i = 0; i < 12 && anc; i++, anc = anc.parentElement) {
-        if (memuatNamaUnitLain(anc, targetNorm, pool)) break;
+        if (memuatNamaUnitLain(anc, targetNorm, poolUnitLain)) break;
         const btnDetail = [...anc.querySelectorAll("button,a,[role='button']")].find((b) => {
           const lbl = norm(b.innerText);
           return (
@@ -1796,21 +2136,27 @@
   }
 
   function hasilScanMenyatakanBaikDanBelumPerluServis(rootScope = document) {
-    const txt = norm(rootScope.body?.innerText || rootScope.innerText || "");
+    const txt = norm(teksHalamanTanpaBot(rootScope));
     if (!txt) return false;
-    return (
+    if (
       txt.includes("semua komponen baik") ||
-      txt.includes("belum perlu servis") ||
       txt.includes("hasil scan: baik") ||
       txt.includes("hasil scan baik")
-    );
+    ) {
+      return true;
+    }
+    if (!txt.includes("belum perlu servis")) return false;
+    // Frasa "belum perlu servis" bisa muncul di satu komponen saja. Kalau masih ada
+    // tombol servis yang bisa ditekan, unit ini BELUM baik.
+    if (rootScope === document && (cariTombolServisRingan() || cariTombolServisBerat())) return false;
+    return true;
   }
 
   function ekstrakPersenBagianDariTeks(teks, labelRegex) {
     const clean = (teks || "").replace(/\s+/g, " ");
-    const m1 = clean.match(new RegExp(`${labelRegex.source}[^\d%]{0,45}(\d{1,3})\s*%`, "i"));
+    const m1 = clean.match(new RegExp(`${labelRegex.source}[^\\d%]{0,45}(\\d{1,3})\\s*%`, "i"));
     if (m1) return Number(m1[1]);
-    const m2 = clean.match(new RegExp(`(\d{1,3})\s*%[^\d%]{0,45}${labelRegex.source}`, "i"));
+    const m2 = clean.match(new RegExp(`(\\d{1,3})\\s*%[^\\d%]{0,45}${labelRegex.source}`, "i"));
     if (m2) return Number(m2[1]);
     return null;
   }
@@ -1843,7 +2189,7 @@
     }
 
     if (persenBodi === null || persenInterior === null) {
-      const fullText = rootScope.body?.innerText || rootScope.innerText || "";
+      const fullText = teksHalamanTanpaBot(rootScope);
       if (persenBodi === null) {
         persenBodi =
           ekstrakPersenBagianDariTeks(fullText, /\bbodi\b/) ??
@@ -1864,15 +2210,14 @@
   }
 
   function bodiDiBawah10Persen(rootScope = document) {
-    const batasBodi = getBatasBodi();
     const { persenBodi, persenInterior } = bacaPersenBodiDanInterior(rootScope);
     const nilaiTerbaca = [persenBodi, persenInterior].filter((v) => v !== null);
     const avgBodi = nilaiTerbaca.length
       ? nilaiTerbaca.reduce((acc, v) => acc + v, 0) / nilaiTerbaca.length
       : null;
 
-    const layakServisBodi = avgBodi !== null && avgBodi <= batasBodi;
-    const semuaAngkaCukupAman = avgBodi !== null && avgBodi > batasBodi;
+    const layakServisBodi = avgBodi !== null && avgBodi <= getBatasAvgBodi();
+    const semuaAngkaCukupAman = avgBodi !== null && avgBodi > getBatasAvgBodi();
 
     return {
       persenBodi,
@@ -2055,7 +2400,7 @@
   }
 
   function sedangLoadingScanDiLayar() {
-    const txt = norm(document.body?.innerText || "");
+    const txt = norm(teksHalamanTanpaBot());
     if (
       txt.includes("sedang memindai") ||
       txt.includes("memindai...") ||
@@ -2077,7 +2422,7 @@
     if (cariTombolServisBodi() || cariTombolSelesaikanServis()) return true;
     const cekAngka = bodiDiBawah10Persen(document);
     if (cekAngka.persenBodi !== null || cekAngka.persenInterior !== null) return true;
-    const txt = norm(document.body?.innerText || "");
+    const txt = norm(teksHalamanTanpaBot());
     return txt.includes("hasil scan") || txt.includes("servis yang disarankan");
   }
 
@@ -2134,13 +2479,12 @@
   }
 
   async function evaluasiDanEksekusiBodiDiTempat(name = "", cekAngkaAwal = null) {
-    const batasBodi = getBatasBodi();
     if (!cfg.autoServisBodi10) return { diservis: false, infoText: "servis bodi mati", detailTertutup: false };
     await sleep(600);
     visibleCache = null;
 
     if (hasilScanMenyatakanBaikDanBelumPerluServis(document)) {
-      return { diservis: false, infoText: "hasil scan baik", detailTertutup: false };
+      return { diservis: false, infoText: "scan aman", detailTertutup: false };
     }
 
     let cekAngka = bodiDiBawah10Persen(document);
@@ -2168,7 +2512,7 @@
     const infoAvg = cekAngka.avgBodi !== null ? `avg ${Math.round(cekAngka.avgBodi)}%` : "avg ?";
 
     if (cekAngka.semuaAngkaCukupAman || (cekAngka.avgBodi !== null && !cekAngka.layakServisBodi)) {
-      return { diservis: false, infoText: `bodi aman (${infoAvg} > ${batasBodi}%)`, detailTertutup: false };
+      return { diservis: false, infoText: `bodi aman (${infoAvg} > ${getBatasAvgBodi()}%)`, detailTertutup: false };
     }
 
     if (!btnBodi) {
@@ -2179,8 +2523,8 @@
     picuKlikElemen(btnBodi);
     message(
       name
-        ? `Bodi ${infoAvg} <=${batasBodi}% (${cekAngka.persenBodi ?? "?"}% / ${cekAngka.persenInterior ?? "?"}%): kerjakan ${judulKartu} ${name}`
-        : `Bodi ${infoAvg} <=${batasBodi}%: kerjakan ${judulKartu}`
+        ? `Bodi ${infoAvg} <=${getBatasAvgBodi()}% (${cekAngka.persenBodi ?? "?"}% / ${cekAngka.persenInterior ?? "?"}%): kerjakan ${judulKartu} ${name}`
+        : `Bodi ${infoAvg} <=${getBatasAvgBodi()}%: kerjakan ${judulKartu}`
     );
     await sleep(800);
     await selesaikanServisLangsungDiTempat(judulKartu);
@@ -2191,7 +2535,7 @@
     if (name) {
       const key = norm(name);
       mapProsesServisBodiUnit[key] = Date.now();
-      hapusCacheScanBodi(name);
+      simpanCacheBodiSetelahServis(name);
     }
     return { diservis: true, infoText: `servis bodi ${infoAvg} selesai`, detailTertutup: false };
   }
@@ -2207,7 +2551,7 @@
           tandaiSudahDicekTanpaServis(name);
           tandaiSiapJalanLangsung(name);
         }
-        message(`${name || "Unit"}: hasil scan baik -> siap jalan`);
+        message(`${name || "Unit"}: scan aman, tidak ada servis disarankan -> siap jalan`);
         return { diservis: false, detailTertutup: false };
       }
 
@@ -2261,7 +2605,7 @@
   function hasilScanSudahMunculDiLayar() {
     if (sedangLoadingScanDiLayar()) return false;
     if (hasilScanMenyatakanBaikDanBelumPerluServis(document)) return true;
-    const txt = norm(document.body?.innerText || "");
+    const txt = norm(teksHalamanTanpaBot());
     if (
       txt.includes("hasil scan") ||
       txt.includes("servis yang disarankan") ||
@@ -2287,7 +2631,7 @@
         continue;
       }
 
-      const teksSekarang = norm(document.body?.innerText || "");
+      const teksSekarang = norm(teksHalamanTanpaBot());
       const hasilAda = hasilScanSudahMunculDiLayar();
       const hasilBerubah = teksSekarang !== teksSebelumScan;
 
@@ -2315,7 +2659,7 @@
       return { diklik: false, hasilMuncul: false };
     }
 
-    const teksSebelumScan = norm(document.body?.innerText || "");
+    const teksSebelumScan = norm(teksHalamanTanpaBot());
     const tag = (btnScan.tagName || "el").toLowerCase();
     const lblScan = (btnScan.innerText || "Scan diagnosis bus")
       .replace(/\s+/g, " ")
@@ -2793,7 +3137,7 @@
   }
 
   function adaModalInsidenMogokTerbuka() {
-    const txt = norm(document.body?.innerText || "");
+    const txt = norm(teksHalamanTanpaBot());
     return (
       txt.includes("bus mogok di jalan") ||
       txt.includes("insiden darurat di jalan raya") ||
@@ -2950,7 +3294,6 @@
   }
 
   async function tanganiNotifInsidenDanMogok() {
-    if (!isBotEnabled()) return false;
     lepaskanLockJikaKadaluarsa();
     if (insidenBusy) return false;
     const notif = cariMenuInsidenDanMogokDenganNotif();
@@ -3037,14 +3380,20 @@
       await pastikanTabSemua();
       await sleep(450);
       visibleCache = null;
-      infoFresh = cariBarisDanDetailServis(name, ambilKandidatLabelUnit(true));
+      infoFresh = cariBarisDanDetailServis(
+        name,
+        ambilKandidatLabelUnit(true)
+      );
     }
 
-    if (!infoFresh?.btnDetail) {
-      tahanJalanSetelahServis(name, 60000);
-      message(`${name}: tombol Detail tidak ketemu -> keberangkatan DITAHAN`);
-      return false;
-    }
+  if (!infoFresh?.btnDetail) {
+  tandaiPendingScan(
+    name,
+    "Tombol Detail belum ditemukan",
+    "pasca-umum"
+  );
+  return false;
+}
 
     await klikDetailSantai(
       infoFresh.btnDetail,
@@ -3053,23 +3402,36 @@
     );
 
     const siapScan = await tungguTombolScanDiagnosisMuncul(name, 20000);
-    if (!siapScan) {
-      tahanJalanSetelahServis(name, 60000);
-      message(`${name}: scan belum siap setelah buka ulang -> keberangkatan DITAHAN`);
-      return false;
-    }
 
-    const resScan = await klikTombolScanDiagnosisJikaAda(name);
-    if (!resScan.hasilMuncul) {
-      tahanJalanSetelahServis(name, 60000);
-      message(`${name}: hasil scan belum muncul -> keberangkatan DITAHAN`);
-      return false;
-    }
+   
+if (!siapScan) {
+  tandaiPendingScan(
+    name,
+    "Tombol Scan diagnosis belum muncul",
+    "pasca-umum"
+  );
+  return false;
+}
 
-    await scrollKeAreaServisHasilScan();
-    visibleCache = null;
-    return true;
+const resScan = await klikTombolScanDiagnosisJikaAda(name);
+
+if (!resScan.hasilMuncul) {
+  tandaiPendingScan(
+    name,
+    "Hasil scan diagnosis belum terkonfirmasi",
+    "pasca-umum"
+  );
+  return false;
+}
+
+await scrollKeAreaServisHasilScan();
+visibleCache = null;
+bersihkanPendingScan(name);
+
+return true;
+
   }
+
 
   async function pulihkanJikaNyangkut() {
     message("Terdeteksi nyangkut di luar armada -> pemulihan");
@@ -3090,13 +3452,7 @@
   }
 
   async function prosesSiklusServisTerpadu(senyap = true, cachedCandidates = null) {
-    if (!isBotEnabled()) {
-      if (!senyap) message("Bot sedang OFF; aktifkan BOT ON dulu");
-      return false;
-    }
     if (servisBusy) return false;
-    const batasServis = getBatasServis();
-    const batasBodi = getBatasBodi();
     const aktifServisUmum = Boolean(cfg.autoServis80);
     const aktifServisBodi = Boolean(cfg.autoServisBodi10);
     if (!aktifServisUmum && !aktifServisBodi) return false;
@@ -3114,57 +3470,130 @@
       }
 
       const pool = cachedCandidates || ambilKandidatLabelUnit();
-      const targetsTerurut = [...targets].sort((a, b) => {
-        const tglA = lastDispatchByRoute.get(`__unit__:${norm(a)}`) || 0;
-        const tglB = lastDispatchByRoute.get(`__unit__:${norm(b)}`) || 0;
 
-        const belumJalanA = tglA === 0 ? 0 : 1;
-        const belumJalanB = tglB === 0 ? 0 : 1;
-        if (belumJalanA !== belumJalanB) {
-          return belumJalanA - belumJalanB;
-        }
+// Hanya evaluasi unit yang memang perlu: lewati yang menunggu jadwal ulang, yang masih
+// cooldown, dan yang baru berangkat (belum mungkin sudah pulang).
+const sekarangEval = Date.now();
+const MIN_DURASI_PP_MS = 8 * 60 * 1000;
+const kandidatEval = targets.filter((n) => {
+  const p = pendingScan(n);
+  if (p) return sekarangEval >= p.nextRetryAt;
+  if (sedangCooldownCekUlangTanpaServis(n) && !bodiPerluDicek(n)) return false;
+  const terakhir = lastDispatchByRoute.get(`__unit__:${norm(n)}`) || 0;
+  return !(terakhir && sekarangEval - terakhir < MIN_DURASI_PP_MS);
+});
 
-        return tglA - tglB;
-      });
-      for (const name of targetsTerurut) {
-        if (!isBotEnabled()) return false;
-        if (sedangCooldownCekUlangTanpaServis(name)) continue;
+// Kelompokkan elemen label per nama unit dalam satu putaran (bukan disaring ulang per unit).
+const kunciTarget = new Map(kandidatEval.map((n) => [norm(n), n]));
+const poolPerNama = new Map();
+for (const el of pool) {
+  if (!visible(el)) continue;
+  const raw = el.textContent || "";
+  let kunci = norm(raw);
+  if (!kunciTarget.has(kunci)) {
+    if (raw.length > 90) continue;
+    kunci = norm(raw.split(/\r?\n/)[0] || "");
+    if (!kunciTarget.has(kunci)) continue;
+  }
+  if (!poolPerNama.has(kunci)) poolPerNama.set(kunci, []);
+  poolPerNama.get(kunci).push(el);
+}
+const infoMap = new Map();
+for (const n of kandidatEval) {
+  infoMap.set(n, cariBarisDanDetailServis(n, poolPerNama.get(norm(n)) || [], pool));
+}
+const skorKondisi = (n) => {
+  const p = infoMap.get(n)?.persen;
+  // Kondisi efektif = kondisi nyata dikurangi bonus lama menunggu, supaya unit yang lama ditahan
+  // (mis. 89%) bisa menyalip unit yang baru pulang dengan kondisi sedikit lebih rendah.
+  return aktifServisUmum && typeof p === "number" && p <= getBatasServisUnit(n) ? p - bonusTahan(n) : 1000;
+};
 
-        const cooldownKey = norm(name);
-        const info = cariBarisDanDetailServis(name, pool);
-        if (!info || info.statusText === "berjalan" || info.statusText === "servicing") continue;
+const targetsTerurut = [...kandidatEval].sort((a, b) => {
+  const pendingA = pendingScan(a);
+  const pendingB = pendingScan(b);
+
+  // Unit pending yang sudah waktunya dicek didahulukan.
+  const siapA = pendingA && Date.now() >= pendingA.nextRetryAt;
+  const siapB = pendingB && Date.now() >= pendingB.nextRetryAt;
+
+  if (siapA && !siapB) return -1;
+  if (!siapA && siapB) return 1;
+
+  // Unit yang butuh servis umum: kondisi terendah paling dulu (paling berisiko mogok).
+  const kondisiA = skorKondisi(a);
+  const kondisiB = skorKondisi(b);
+  if (kondisiA !== kondisiB) return kondisiA - kondisiB;
+
+  const tglA = lastDispatchByRoute.get(`__unit__:${norm(a)}`) || 0;
+  const tglB = lastDispatchByRoute.get(`__unit__:${norm(b)}`) || 0;
+
+  const belumJalanA = tglA === 0 ? 0 : 1;
+  const belumJalanB = tglB === 0 ? 0 : 1;
+
+  if (belumJalanA !== belumJalanB) {
+    return belumJalanA - belumJalanB;
+  }
+
+  return tglA - tglB;
+});
+     for (const name of targetsTerurut) {
+  const pending = pendingScan(name);
+const pendingPascaUmum = pending?.tahap === "pasca-umum";
+
+  // Kalau belum waktunya mencoba ulang, lewati dulu.
+  if (pending && Date.now() < pending.nextRetryAt) continue;
+
+  // Unit pending tidak boleh terhalang cooldown biasa.
+  const umumDilewati = !pending && sedangCooldownCekUlangTanpaServis(name);
+  if (umumDilewati && !bodiPerluDicek(name)) continue;
+
+  const cooldownKey = norm(name);
+        const info = infoMap.get(name);
+
+if (!info || info.statusText === "berjalan" || info.statusText === "servicing") {
+  if (pending) {
+    pending.nextRetryAt = Date.now() + JEDA_ULANG_SCAN_PENDING_MS;
+  }
+  continue;
+}
 
         const cachedBodi = ambilCacheScanBodi(name);
         const bolehLanjutan = punyaHakServisLanjutan(name);
         const perluCekUmum =
-          aktifServisUmum &&
-          ((info.persen !== null && info.persen <= batasServis) || bolehLanjutan);
+  aktifServisUmum &&
+  !pendingPascaUmum &&
+  !umumDilewati &&
+  ((info.persen !== null && info.persen <= getBatasServisUnit(name)) || bolehLanjutan);
 
-        const bodiSudahDiketahuiAman =
-          Boolean(cachedBodi && cachedBodi.avgBodi !== null && !cachedBodi.layakServisBodi);
+        const bodiSudahDiketahuiAman = Boolean(
+          cachedBodi &&
+          cachedBodi.avgBodi !== null &&
+          cachedBodi.avgBodi > getBatasAvgBodi() &&
+          ambilJumlahPp(name) - (cachedBodi.ppSaatScan || 0) < getCekBodiTiapN()
+        );
 
         const perluCekBodiSaja =
-          !perluCekUmum &&
-          aktifServisBodi &&
-          !bodiSudahDiketahuiAman &&
-          (info.persen === null || info.persen <= batasServis);
+  !perluCekUmum &&
+  aktifServisBodi &&
+  !bodiSudahDiketahuiAman;
 
-        if (!perluCekUmum && !perluCekBodiSaja) {
-          bersihkanHakServisLanjutan(name);
-          bersihkanCekTanpaServis(name);
-          continue;
-        }
+        if (!perluCekUmum && !perluCekBodiSaja && !pending) {
+  bersihkanHakServisLanjutan(name);
+  if (!umumDilewati) bersihkanCekTanpaServis(name);
+  continue;
+}
 
-        if (mapProsesServisUnit[cooldownKey] && Date.now() - mapProsesServisUnit[cooldownKey] < cooldownTidakAdaServisMs) {
-          continue;
-        }
-        if (
-          perluCekBodiSaja &&
-          mapProsesServisBodiUnit[cooldownKey] &&
-          Date.now() - mapProsesServisBodiUnit[cooldownKey] < cooldownServisBodiMs
-        ) {
-          continue;
-        }
+      
+if (
+  !pending &&
+  perluCekBodiSaja &&
+  mapProsesServisBodiUnit[cooldownKey] &&
+  Date.now() - mapProsesServisBodiUnit[cooldownKey] < cooldownServisBodiMs
+) {
+  continue;
+}
+
 
         await klikDetailSantai(info.btnDetail, `${name} (${info.persen ?? "?"}%)`, "Siklus Servis");
         const siapScan = await tungguTombolScanDiagnosisMuncul(name, 20000);
@@ -3174,23 +3603,25 @@
           return true;
         }
 
-        if (!siapScan) {
-          tahanJalanSetelahServis(name, 60000);
-          await tutupDanKembaliKeTabel(true);
-          message(`${name}: scan belum siap -> keberangkatan DITAHAN`);
-          return true;
-        }
+       if (!siapScan) {
+  tandaiPendingScan(name, "Tombol Scan diagnosis belum muncul");
+  await tutupDanKembaliKeTabel(true);
+  message(`${name}: scan belum siap -> ditahan dan akan dicoba ulang`);
+  return true;
+}
 
-        const resScan = await klikTombolScanDiagnosisJikaAda(name);
-        if (!resScan.hasilMuncul) {
-          tahanJalanSetelahServis(name, 60000);
-          await tutupDanKembaliKeTabel(true);
-          message(`${name}: hasil scan belum terkonfirmasi -> keberangkatan DITAHAN`);
-          return true;
-        }
+const resScan = await klikTombolScanDiagnosisJikaAda(name);
 
-        await scrollKeAreaServisHasilScan();
-        visibleCache = null;
+if (!resScan.hasilMuncul) {
+  tandaiPendingScan(name, "Hasil scan diagnosis belum terkonfirmasi");
+  await tutupDanKembaliKeTabel(true);
+  message(`${name}: hasil scan belum muncul -> ditahan dan akan dicoba ulang`);
+  return true;
+}
+
+await scrollKeAreaServisHasilScan();
+visibleCache = null;
+bersihkanPendingScan(name);
 
         const cekBodiPertama = bodiDiBawah10Persen(document);
         if (cekBodiPertama.avgBodi !== null) {
@@ -3203,21 +3634,49 @@
           bersihkanHakServisLanjutan(name);
           tandaiSiapJalanLangsung(name);
           await tutupDanKembaliKeTabel(true);
-          message(`${name}: semua komponen baik (belum perlu servis) -> prioritas jalan`);
+          message(`${name}: scan aman, tidak ada servis disarankan -> prioritas jalan`);
           return false;
         }
 
         let adaServisDikerjakan = false;
         let adaBodiDikerjakan = false;
+        let lewatiScanUlang = false;
 
         sedangProsesScanUlangDanBodi = true;
         try {
-          const aksi = perluCekUmum ? cariTombolAksiPerawatan() : null;
-          const targetServisPertama = aksi
-            ? (aksi.btnServisRingan || aksi.btnServisBerat || aksi.btnServisUmum)
-            : null;
+          const pilihTargetUmum = () => {
+            const a = perluCekUmum ? cariTombolAksiPerawatan() : null;
+            return a ? (a.btnServisRingan || a.btnServisBerat || a.btnServisUmum) : null;
+          };
+          let targetServisPertama = pilihTargetUmum();
+
+          // Tombol servis kadang telat muncul setelah hasil scan tampil: tunggu lalu cari lagi.
+          if (perluCekUmum && !targetServisPertama) {
+            for (let i = 0; i < 6 && !targetServisPertama; i++) {
+              await sleep(700);
+              visibleCache = null;
+              await scrollKeAreaServisHasilScan();
+              targetServisPertama = pilihTargetUmum();
+            }
+          }
+
+          // Tetap tidak ketemu: jangan dianggap "sudah dicek". Tahan dan coba lagi (maks 3x).
+          if (perluCekUmum && !targetServisPertama) {
+            const gagal = (mapGagalTombolUmum.get(cooldownKey) || 0) + 1;
+            if (gagal < 3) {
+              mapGagalTombolUmum.set(cooldownKey, gagal);
+              tandaiPendingScan(name, "Tombol servis umum belum muncul", "awal");
+              await tutupDanKembaliKeTabel(true);
+              message(`${name}: tombol servis umum belum muncul -> dicoba ulang (${gagal}/3)`);
+              return true;
+            }
+            mapGagalTombolUmum.delete(cooldownKey);
+            bersihkanPendingScan(name);
+            message(`${name}: tombol servis umum tidak ditemukan -> dilewati`);
+          }
 
           if (targetServisPertama) {
+            mapGagalTombolUmum.delete(cooldownKey);
             const namaServis1 = (targetServisPertama.innerText || "Servis")
               .replace(/\s+/g, " ")
               .trim()
@@ -3232,15 +3691,26 @@
             await sleep(800);
             visibleCache = null;
 
-            const scanUlangPascaUmumBerhasil = await bukaUlangDetailUnitSetelahServisUmum(name);
-            if (!scanUlangPascaUmumBerhasil) {
-              await tutupDanKembaliKeTabel(true);
-              message(`${name}: scan pasca servis umum gagal -> keberangkatan DITAHAN`);
-              return true;
+            // Bodi sudah terbaca aman di scan pertama (atau servis bodi mati): tidak perlu
+            // buka ulang detail + scan ulang. Game sendiri menahan unit selama masih diservis.
+            const bodiPastiAman =
+              !aktifServisBodi ||
+              (cekBodiPertama.avgBodi !== null && cekBodiPertama.avgBodi > getBatasAvgBodi());
+
+            if (bodiPastiAman) {
+              lewatiScanUlang = true;
+              message(`${name}: servis umum selesai -> langsung siap jalan`);
+            } else {
+              const scanUlangPascaUmumBerhasil = await bukaUlangDetailUnitSetelahServisUmum(name);
+              if (!scanUlangPascaUmumBerhasil) {
+                await tutupDanKembaliKeTabel(true);
+                message(`${name}: scan pasca servis umum gagal -> keberangkatan DITAHAN`);
+                return true;
+              }
             }
           }
 
-          if (adaServisDikerjakan || aktifServisBodi) {
+          if (!lewatiScanUlang && (adaServisDikerjakan || aktifServisBodi)) {
             await scrollKeAreaServisHasilScan();
             visibleCache = null;
             const cekBodiSebelumScan = bodiDiBawah10Persen(document);
@@ -3257,7 +3727,7 @@
                 await scrollKeAreaServisHasilScan();
                 visibleCache = null;
                 const cekBodiPascaScan = bodiDiBawah10Persen(document);
-                const btnBodiLanjutan = cekBodiPascaScan.layakServisBodi ? cariTombolServisBodi() : null;
+const btnBodiLanjutan = cekBodiPascaScan.layakServisBodi ? cariTombolServisBodi() : null;
                 if (btnBodiLanjutan) {
                   const namaBodi = (btnBodiLanjutan.innerText || "Servis Bodi")
                     .replace(/\s+/g, " ")
@@ -3269,11 +3739,11 @@
                   await sleep(700);
                   await selesaikanServisLangsungDiTempat(namaBodi);
                   adaBodiDikerjakan = true;
-                  hapusCacheScanBodi(name);
+                  simpanCacheBodiSetelahServis(name);
                 }
               }
             } else {
-              message(`${name}: bodi avg ${Math.round(cekBodiSebelumScan.avgBodi)}% > ${batasBodi}% (aman)`);
+              message(`${name}: bodi avg ${Math.round(cekBodiSebelumScan.avgBodi)}% > ${getBatasAvgBodi()}% (aman)`);
             }
           }
         } finally {
@@ -3287,7 +3757,8 @@
         if (perluCekBodiSaja || adaBodiDikerjakan) {
           mapProsesServisBodiUnit[cooldownKey] = now;
         }
-        tandaiSudahDicekTanpaServis(name);
+        // Hitung ke N servis umum hanya kalau memang ada pengecekan/servis umum (bukan cek bodi saja).
+        if (perluCekUmum || adaServisDikerjakan) tandaiSudahDicekTanpaServis(name);
         tahanJalanSetelahServis(name, 15000);
         bersihkanHakServisLanjutan(name);
         tandaiSiapJalanLangsung(name);
@@ -3298,7 +3769,7 @@
       }
 
       if (!senyap) {
-        message(`Tidak ada unit <=${batasServis}% atau bodi avg <=${batasBodi}% yang perlu diservis`);
+        message(`Tidak ada unit <=${getBatasServisUmum()}% atau bodi avg <=${getBatasAvgBodi()}% yang perlu diservis`);
       }
       return false;
     } finally {
@@ -3333,11 +3804,6 @@
         return;
       }
 
-      if (!isBotEnabled()) {
-        message("Bot dimatikan sementara (OFF) — klik BOT ON untuk lanjut");
-        return;
-      }
-
       if (await tanganiNotifInsidenDanMogok()) {
         return;
       }
@@ -3348,7 +3814,7 @@
         return;
       }
 
-      const bodyText = document.body?.innerText || "";
+      const bodyText = teksHalamanTanpaBot();
       if (/tidak ada bus dengan status ini/i.test(bodyText)) {
         await pastikanTabSemua();
       }
@@ -3366,15 +3832,29 @@
       }
       nyangkutCount = 0;
 
+// Periksa ulang unit pending jika waktunya sudah tiba,
+// tanpa menghentikan keberangkatan unit lainnya.
+if (
+  mapPendingScanUnit.size > 0 &&
+  (cfg.autoServis80 || cfg.autoServisBodi10)
+) {
+  const adaPendingSiapDicek = [...mapPendingScanUnit.values()]
+    .some((item) => Date.now() >= item.nextRetryAt);
+
+    if (adaPendingSiapDicek) {
+    await prosesSiklusServisTerpadu(
+      true,
+      cachedCandidates
+    );
+  }
+}
+
       const dispatchQueue = await buildDispatchQueueByRoute(cachedCandidates, true);
       if (!dispatchQueue.length) {
         message("Pilih minimal satu grup armada");
         return;
       }
 
-      const batasServis = getBatasServis();
-      const maxJ = getMaxJalan();
-      const sudahLimit = tercapaiBatasJalan();
       const jedaRuteSama = Number(cfg.perUnitDelayMs) || DEFAULTS.perUnitDelayMs;
       const jedaBedaRute = Number(cfg.diffRouteDelayMs) || DEFAULTS.diffRouteDelayMs;
 
@@ -3383,23 +3863,49 @@
       let alasanTertahan = "";
       const kandidatSiapJalan = [];
 
-      for (const name of dispatchQueue) {
-        if (sedangDitahanJalan(name) || punyaHakServisLanjutan(name)) {
-          alasanTertahan = `Ditahan pasca servis: ${name}`;
-          snapshotUnit.push({ name, kategori: "KETAHAN", badge: `DITAHAN • ${ambilJumlahPp(name)} PP`, alasan: "Ditahan sementara pasca servis" });
-          continue;
-        }
+     for (const name of dispatchQueue) {
+  const pending = pendingScan(name);
+const pendingPascaUmum = pending?.tahap === "pasca-umum";
+
+  if (pending || sedangDitahanJalan(name) || punyaHakServisLanjutan(name)) {
+    alasanTertahan = pending
+      ? `Menunggu scan ulang: ${name}`
+      : `Ditahan pasca servis: ${name}`;
+
+    snapshotUnit.push({
+      name,
+      kategori: "KETAHAN",
+      badge: `${pending ? "PENDING SCAN" : "DITAHAN"} • ${ambilJumlahPp(name)} PP`,
+      alasan: pending
+        ? `${pending.alasan}; menunggu scan ulang`
+        : "Ditahan sementara pasca servis"
+    });
+
+    continue;
+  }
 
         const t = strictRow(name, cachedCandidates);
         if (!t) {
           busStates.delete(name);
+          snapshotUnit.push({
+            name,
+            kategori: "AKTIF",
+            badge: `BERJALAN/SERVIS • ${ambilJumlahPp(name)} PP`,
+            alasan: "Tidak ada tombol Jalan di baris (unit sedang berjalan/servis, atau baris tidak terbaca)"
+          });
           continue;
         }
         adaBarisValid = true;
+        if (typeof t.persen === "number") mapPersenTerakhir.set(norm(name), t.persen);
+        catatTurunKondisi(name, t);
 
         const cooldownKey = norm(name);
         const waktuServisTerakhir = mapProsesServisUnit[cooldownKey] || 0;
         const baruDiservis = waktuServisTerakhir && (Date.now() - waktuServisTerakhir < verifikasiServisMs);
+
+        if (t.statusText === "servicing" || t.statusText === "berjalan") {
+          mapTahanSejak.delete(norm(name));
+        }
 
         if (t.statusText === "servicing") {
           hapusPrioritasJalan(name);
@@ -3424,15 +3930,16 @@
 
         if (
           t.persen !== null &&
-          t.persen <= batasServis &&
+          t.persen <= getBatasServisUnit(name) &&
           !sedangCooldownCekUlangTanpaServis(name)
         ) {
-          alasanTertahan = `${name}: kondisi ${t.persen}% (<= ${batasServis}%) — ditahan, tunggu giliran servis`;
+          if (!mapTahanSejak.has(norm(name))) mapTahanSejak.set(norm(name), Date.now());
+          alasanTertahan = `${name}: kondisi ${t.persen}% — ditahan, tunggu giliran servis`;
           snapshotUnit.push({
             name,
             kategori: "KETAHAN",
             badge: `KETAHAN • ${ambilJumlahPp(name)} PP`,
-            alasan: `Kondisi ${t.persen}% <= ${batasServis}% (nunggu giliran cek servis)`
+            alasan: `Kondisi ${t.persen}% (nunggu giliran cek servis)`
           });
           continue;
         }
@@ -3564,34 +4071,27 @@
 
         snapshotUnit.push({
           name,
-          kategori: sudahLimit ? "KETAHAN" : "SIAP",
-          badge: `${sudahLimit ? "LIMIT" : "SIAP"} • ${ambilJumlahPp(name)} PP`,
-          alasan: sudahLimit
-            ? `[${ruteUnit}] • Limit jalan ${totalJalanSesiIni}/${maxJ} tercapai`
-            : `[${ruteUnit}] • ${infoGiliran}`
+          kategori: "SIAP",
+          badge: `SIAP • ${ambilJumlahPp(name)} PP`,
+          alasan: `[${ruteUnit}] • ${infoGiliran}`
         });
       }
 
       lastUnitStatusList = snapshotUnit;
+      perbaruiJatahOtomatis();
 
       if (
-        (cfg.autoServis80 || cfg.autoServisBodi10) &&
-        jumlahBerangkatSejakServis >= getJatahJalan()
-      ) {
-        jumlahBerangkatSejakServis = 0;
-        const jatahUnit = getJatahServis();
-        for (let i = 0; i < jatahUnit; i++) {
-          const adaSiklusJatah = await prosesSiklusServisTerpadu(true, cachedCandidates);
-          if (!adaSiklusJatah) break;
-        }
-        return;
-      }
-
-      if (sudahLimit) {
-        perbaruiRingkasanRute(petaInfoRute);
-        message(`Target max jalan (${totalJalanSesiIni}/${maxJ}) tercapai — klik Reset atau ubah Max Jalan`);
-        return;
-      }
+     (cfg.autoServis80 || cfg.autoServisBodi10) &&
+     jumlahBerangkatSejakServis >= getKuotaBerangkatSebelumServis()
+   ) {
+     jumlahBerangkatSejakServis = 0;
+     const jatahServis = getJumlahUnitServisPerJatah();
+     for (let i = 0; i < jatahServis; i++) {
+       const adaSiklusJatah = await prosesSiklusServisTerpadu(true, cachedCandidates);
+       if (!adaSiklusJatah) break;
+     }
+     return;
+   }
 
       if (kandidatSiapJalan.length) {
         kandidatSiapJalan.sort((a, b) => {
@@ -3610,32 +4110,58 @@
           return aBeda - bBeda;
         });
 
-        const terpilih = kandidatSiapJalan[0];
-        picuKlikElemen(terpilih.t.button, { skipScroll: true, singleDispatch: true });
-        hapusPrioritasJalan(terpilih.name);
-        const nowDispatch = Date.now();
+        // Mode gebrak: berangkatkan beberapa unit siap sekaligus dalam satu scan (maks "berangkatPerScan"),
+        // tetap menghormati jeda rute sama (satu unit per rute per gelombang) dan kuota servis.
+        const maksGelombang = Math.max(1, Math.min(20, Math.floor(Number(cfg.berangkatPerScan)) || 1));
+        const ruteDalamGelombang = new Set();
+        const adaServisAktif = Boolean(cfg.autoServis80 || cfg.autoServisBodi10);
+        let terkirimGelombang = 0;
 
-        lastDispatchAt = nowDispatch;
-        totalJalanSesiIni++;
-        jumlahBerangkatSejakServis++;
-        jumlahPpUnit.set(terpilih.unitNorm, ambilJumlahPp(terpilih.name) + 1);
-        lastDispatchByRoute.set(`__unit__:${terpilih.unitNorm}`, nowDispatch);
-        if (terpilih.ruteKeySekarang) {
-          lastDispatchByRoute.set(terpilih.ruteKeySekarang, nowDispatch);
-          lastDispatchedRouteKey = terpilih.ruteKeySekarang;
+        for (const calon of kandidatSiapJalan) {
+          if (terkirimGelombang >= maksGelombang) break;
+          let terpilih = calon;
+          if (terkirimGelombang > 0) {
+            if (adaServisAktif && jumlahBerangkatSejakServis >= getKuotaBerangkatSebelumServis()) break;
+            if (jedaRuteSama > 0 && calon.ruteKeySekarang && ruteDalamGelombang.has(calon.ruteKeySekarang)) continue;
+            // Game bisa menggambar ulang tabel setelah klik sebelumnya: ambil tombol yang terbaru.
+            const segar = strictRow(calon.name, ambilKandidatLabelUnit(true));
+            if (!segar || segar.statusText !== "standby" || !segar.button || !segar.button.isConnected) continue;
+            terpilih = { ...calon, t: segar };
+          }
+
+          picuKlikElemen(terpilih.t.button, { skipScroll: true, singleDispatch: true });
+          hapusPrioritasJalan(terpilih.name);
+          const nowDispatch = Date.now();
+
+          lastDispatchAt = nowDispatch;
+          jumlahBerangkatSejakServis++;
+          waktuBerangkatLog.push(nowDispatch);
+          jumlahPpUnit.set(terpilih.unitNorm, ambilJumlahPp(terpilih.name) + 1);
+          catatBerangkatUnit.set(terpilih.unitNorm, {
+            persen: terpilih.t.persen,
+            rute: terpilih.ruteKeySekarang,
+            terlihatJalan: false,
+            at: nowDispatch
+          });
+          lastDispatchByRoute.set(`__unit__:${terpilih.unitNorm}`, nowDispatch);
+          if (terpilih.ruteKeySekarang) {
+            lastDispatchByRoute.set(terpilih.ruteKeySekarang, nowDispatch);
+            lastDispatchedRouteKey = terpilih.ruteKeySekarang;
+            ruteDalamGelombang.add(terpilih.ruteKeySekarang);
+          }
+          busStates.set(terpilih.name, {
+            phase: "retry",
+            due: nowDispatch + cfg.retryDelayMs,
+            standbySince: nowDispatch
+          });
+          terkirimGelombang++;
+          const infoRuteLog = terpilih.ruteUnit ? `[${terpilih.ruteUnit.toLowerCase()}]` : "[RUTE KOSONG]";
+          message(
+            `Perintah Jalan dikirim: ${terpilih.name} ${infoRuteLog} (${terkirimGelombang}/${maksGelombang}, jeda beda rute ${Math.round(jedaBedaRute / 1000)}d)`
+          );
+          perbaruiRingkasanRute(petaInfoRute);
+          await sleep(Math.min(jedaBedaRute, 1500));
         }
-        busStates.set(terpilih.name, {
-          phase: "retry",
-          due: nowDispatch + cfg.retryDelayMs,
-          standbySince: nowDispatch
-        });
-        const infoRuteLog = terpilih.ruteUnit ? `[${terpilih.ruteUnit.toLowerCase()}]` : "[RUTE KOSONG]";
-        const infoLimit = maxJ > 0 ? ` [${totalJalanSesiIni}/${maxJ}]` : ` [${totalJalanSesiIni}x]`;
-        message(
-          `Perintah Jalan dikirim: ${terpilih.name} ${infoRuteLog}${infoLimit} (jeda beda rute ${Math.round(jedaBedaRute / 1000)}d)`
-        );
-        perbaruiRingkasanRute(petaInfoRute);
-        await sleep(Math.min(jedaBedaRute, 1500));
         jadwalScanCepat(Math.max(1200, jedaBedaRute));
         return;
       }
@@ -3668,13 +4194,12 @@
 
   async function init() {
     cfg = await loadConfig();
+    cfgSudahDimuat = true;
     nextRefresh = cfg.gameRefreshMs > 0 ? Date.now() + cfg.gameRefreshMs : 0;
     dashboard();
     if (loginDetected()) {
       pausedForLogin = true;
       message("Halaman login terdeteksi", "Silakan login dengan autofill browser");
-    } else if (!isBotEnabled()) {
-      message("Bot dimatikan sementara (OFF) — klik BOT ON untuk lanjut");
     } else {
       message("Otomasi aktif");
     }
@@ -3682,40 +4207,12 @@
     timers.push(setInterval(scan, cfg.checkIntervalMs));
     timers.push(
       setInterval(() => {
-        if (isBotEnabled() && !pausedForLogin && cfg.gameRefreshMs > 0 && Date.now() >= nextRefresh) {
+        if (!pausedForLogin && cfg.gameRefreshMs > 0 && Date.now() >= nextRefresh) {
           refreshGame();
         }
       }, 4000)
     );
-    timers.push(
-      setInterval(() => {
-        jalankanKeepAlive("interval");
-      }, getKeepAliveInterval())
-    );
     timers.push(setInterval(() => render(false), 5000));
-
-    document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) {
-        jalankanKeepAlive("visibility");
-        if (isBotEnabled() && !pausedForLogin) {
-          jadwalScanCepat(600);
-        }
-      }
-    });
-    window.addEventListener("focus", () => {
-      jalankanKeepAlive("focus");
-      if (isBotEnabled() && !pausedForLogin) {
-        jadwalScanCepat(600);
-      }
-    });
-    window.addEventListener("pageshow", () => {
-      jalankanKeepAlive("pageshow");
-      if (isBotEnabled() && !pausedForLogin) {
-        jadwalScanCepat(600);
-      }
-    });
-
-    jalankanKeepAlive("init");
     scan();
   }
 
@@ -3724,6 +4221,13 @@
     () => {
       bersihkanFastScanTimer();
       timers.forEach(clearInterval);
+      // Simpan statistik penurunan rute yang belum sempat tertulis (jeda simpan 30 detik).
+      // Hanya kalau konfigurasi sudah dimuat, supaya data lama tidak tertimpa kosong.
+      if (cfgSudahDimuat) {
+        try {
+          simpanStatTurunSekarang();
+        } catch (_) {}
+      }
     },
     { once: true }
   );
